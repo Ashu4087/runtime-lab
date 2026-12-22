@@ -1,0 +1,15 @@
+{
+  "name": "runtime-lab",
+  "version": "1.0.0",
+  "description": "Interactive visualizer for the browser JS runtime, the Node.js runtime and React internals. Zero npm dependencies.",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js --no-open",
+    "test": "node --test"
+  }
+}

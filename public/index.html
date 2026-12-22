@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="lab-token" content="%%LAB_TOKEN%%" />
+    <title>Runtime Lab — JS · Node.js · React internals</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f8cff'/%3E%3Cpath d='M9 22V10h7a4 4 0 0 1 0 8h-7m7 0 5 4' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/shared/styles.css" />
+    <script>
+      // apply saved theme before first paint (no flash)
+      try {
+        const t = JSON.parse(localStorage.getItem('rtlab:theme'));
+        if (t) document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <button class="btn btn--ghost btn--icon" id="nav-toggle" type="button" title="Toggle sidebar">☰</button>
+        <a class="brand" href="#/"><span class="brand__logo">R</span><span>Runtime Lab</span></a>
+        <div class="crumbs" id="crumbs"></div>
+        <div class="topbar__spacer"></div>
+        <div class="layout-tools" role="group" aria-label="Layout">
+          <div class="seg" role="group" aria-label="Layout mode">
+            <button class="btn btn--sm" type="button" data-layout-mode="split" aria-pressed="true" title="Side-by-side: code | visualizer (beech ka divider drag karke size badlo)">⇆<span class="lbl"> Side-by-side</span></button>
+            <button class="btn btn--sm" type="button" data-layout-mode="stack" aria-pressed="false" title="Stacked: code upar, visualizer neeche — dono full width">⇅<span class="lbl"> Stacked</span></button>
+          </div>
+          <button class="btn btn--sm btn--ghost" id="focus-code" type="button" title="Code section full screen (Esc = wapas)">⛶<span class="lbl"> Code</span></button>
+          <button class="btn btn--sm btn--ghost" id="focus-vis" type="button" title="Visualizer full screen (Esc = wapas)">⛶<span class="lbl"> Visualizer</span></button>
+        </div>
+        <button class="btn btn--sm" id="ask-btn" type="button" title="Current module ka context copy karo, phir Claude Code mein paste karke sawaal poochho">💬 Ask Claude</button>
+        <button class="btn btn--sm btn--ghost" id="keys-btn" type="button" title="Keyboard shortcuts">⌨</button>
+        <button class="btn btn--sm btn--ghost" id="theme-btn" type="button" title="Light / dark theme">🌓</button>
+      </header>
+      <nav class="sidebar" id="nav" aria-label="Modules"></nav>
+      <main id="main"><div class="page"><span class="spinner"></span></div></main>
+    </div>
+    <noscript>Runtime Lab ko JavaScript chahiye. Please enable it.</noscript>
+  </body>
+</html>

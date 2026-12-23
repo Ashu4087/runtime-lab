@@ -18,7 +18,7 @@
 .rx-left .cm { --cm-max: 330px; }
 .rx-toolbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .rx-preset-sel { flex: 1; min-width: 150px; font-weight: 600; }
-.rx-level-sel { width: 132px; }
+.rx-level-sel { width: auto; flex: 0 0 auto; }
 .rx-preset-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.5; padding: 0 2px; }
 .rx-console { max-height: 170px; min-height: 48px; border-radius: 0 0 var(--radius) var(--radius); }
 .rx-react-line .console__tag { color: var(--c-react); font-weight: 700; }

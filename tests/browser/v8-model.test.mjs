@@ -4,7 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { simulate, T, isSmi, hintName, icState } from '../../public/modules/browser/v8/model.js';
-import { PRESETS } from '../../public/modules/browser/v8/presets.js';
+import { PRESETS as RAW_PRESETS } from '../../public/modules/browser/v8/presets.js';
+import { T as tr, withLang } from '../../public/shared/i18n.js';
+
+// preset code/notes may be bi(en, hi): tests run the English variant (the code part is identical in both)
+const PRESETS = RAW_PRESETS.map((p) => ({ ...p, code: tr(p.code), note: tr(p.note) }));
 
 const last = (r) => r.steps[r.steps.length - 1];
 const fn = (r, name) => last(r).functions.find((f) => f.name === name);
@@ -185,4 +189,50 @@ test('robustness: syntax error, unsupported syntax, infinite loop budget, uncaug
   assert.equal(thrown.error.kind, 'runtime');
   assert.match(thrown.error.message, /TypeError: boom/);
   assert.equal(thrown.error.line, 1);
+});
+
+test('language: step texts are bi(en, hi) — English by default, Hinglish under withLang("hi")', () => {
+  const r = simulate(PRESETS.find((x) => x.id === 'deopt').code, { maglev: false });
+  const first = r.steps[0];
+  assert.match(tr(first.text), /V8 \*\*scanned \+ parsed\*\* the whole script/);
+  assert.match(withLang('hi', () => tr(first.text)), /V8 ne poora script \*\*scan \+ parse\*\* kiya/);
+  const de = r.steps.find((s) => s.ev === 'deopt');
+  assert.match(tr(de.text), /assumption at `a \+ b` \(line 2\) \*\*broke\*\*: \*\*not a Smi\*\*/);
+  assert.match(tr(de.text), /The feedback was \*\*SignedSmall\*\*/);
+  assert.match(withLang('hi', () => tr(de.text)), /assumption \*\*tooti\*\*/);
+  assert.match(withLang('hi', () => tr(de.text)), /Feedback \*\*SignedSmall\*\* tha/);
+  const tf = r.events.find((e) => e.ev === 'turbofan');
+  assert.equal(tr(tf.title), 'TurboFan optimized `add` (hot and stable)');
+  assert.equal(withLang('hi', () => tr(tf.title)), 'TurboFan ne `add` optimize kiya (hot and stable)');
+  assert.equal(tr(r.steps.at(-1).title), 'Program finished ✓');
+  assert.equal(withLang('hi', () => tr(r.steps.at(-1).title)), 'Program khatam ✓');
+  // IC texts and the final summary are built for both languages up front
+  const poly = simulate(PRESETS.find((x) => x.id === 'poly').code, { maglev: false });
+  const ic = poly.steps.find((s) => s.ev === 'ic');
+  assert.match(tr(ic.text), /saw its first shape/);
+  assert.match(withLang('hi', () => tr(ic.text)), /ne pehla shape dekha/);
+});
+
+test('language: model errors and runtime-like messages', () => {
+  const uns = simulate('const r = /a+/;');
+  assert.equal(tr(uns.error.message), 'RegExp literals are not supported by the model.');
+  assert.equal(withLang('hi', () => tr(uns.error.message)), 'RegExp literals model mein supported nahi.');
+  assert.equal(tr(uns.steps.at(-1).title), 'Not supported by the model');
+  const inf = simulate('let x = 0;\nwhile (true) { x++; }', { maxOps: 100_000 });
+  assert.match(tr(inf.error.message), /Simulation stopped after .* operations — infinite loop\?/);
+  assert.match(withLang('hi', () => tr(inf.error.message)), /operations ke baad roki/);
+  // JS errors that mimic the engine stay English in both languages
+  const thrown = withLang('hi', () => simulate('null.x;'));
+  assert.match(thrown.error.message, /^Uncaught TypeError: Cannot read properties of null/);
+});
+
+test('language: preset code comments are translated, the code part is identical', () => {
+  for (const p of RAW_PRESETS) {
+    if (typeof p.code === 'string') continue;
+    const strip = (c) => c.split('\n').map((l) => l.replace(/\/\/.*$/, '').replace(/\s+$/, ''));
+    assert.deepEqual(strip(p.code.en), strip(p.code.hi), p.id);
+    const re = /\b(hai|nahi|mein|karta|sirf|alag|jaisa|pehle|kabhi|banta)\b/;
+    assert.doesNotMatch(p.code.en, re, `${p.id}: English code has Hinglish comments`);
+    if (typeof p.note !== 'string') assert.doesNotMatch(p.note.en, re, `${p.id}: English note`);
+  }
 });

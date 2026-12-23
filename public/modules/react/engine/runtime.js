@@ -3,11 +3,12 @@
 import { transformJSX } from './jsx.js';
 import { VirtualBrowser } from './vm.js';
 import { createScheduler } from './scheduler.js';
-import { createReconciler, short } from './reconciler.js';
+import { createReconciler, short, resetFiberIds } from './reconciler.js';
 import { Tracer, elementTree } from './trace.js';
 import { createEventSystem, eventPriorityOf, DELEGATED_EVENTS } from './hosts.js';
 import * as R from './react.js';
 import { DefaultEventPriority, REACT_ELEMENT_TYPE } from './constants.js';
+import { bi, L, T, bcat } from './text.js';
 
 /* ------------------------------------------------------------------ stack → user line */
 const STACK_PATTERNS = [/<anonymous>:(\d+):(\d+)/, /> Function:(\d+):(\d+)/, /Function:(\d+):(\d+)/, /eval code:(\d+):(\d+)/];
@@ -62,6 +63,9 @@ function fmtArgs(args) {
 export function createLab({ code, host, container, level = 2, maxSteps = 4000, horizon = 3000, liveHorizon = 1200 }) {
   const compiled = transformJSX(code);
   if (!compiled.ok) return { ok: false, error: compiled.error, compiled };
+  // fiber ids restart per lab → the same program gets the same fiber ids on every run (selections survive a
+  // language-switch re-run). Only one lab is alive at a time in the UI.
+  resetFiberIds();
 
   const rt = { line: null };
   const componentLines = new Map(compiled.components.map((c) => [c.name, c.line]));
@@ -95,7 +99,14 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
       const msg = error && error.message !== undefined ? `${error.name || 'Error'}: ${error.message}` : String(error);
       errors.push({ message: msg, line, component: info?.componentName });
       tracer.log('error', `Uncaught ${msg}`, { line, source: 'react' });
-      tracer.log('error', `The above error occurred in the <${info?.componentName || 'Unknown'}> component:\n${info?.stack || ''}\n\nConsider adding an error boundary to your tree to customize error handling behavior. (React ne poora root unmount kar diya.)`, { source: 'react', line });
+      tracer.log(
+        'error',
+        bcat(
+          `The above error occurred in the <${info?.componentName || 'Unknown'}> component:\n${info?.stack || ''}\n\nConsider adding an error boundary to your tree to customize error handling behavior. `,
+          bi('(React unmounted the whole root.)', '(React ne poora root unmount kar diya.)')
+        ),
+        { source: 'react', line }
+      );
     },
   };
   const reconciler = createReconciler(host, env);
@@ -192,7 +203,7 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
       rt.line = n;
     },
     __G: () => {
-      if (++vm.loops > loopLimit) throw new Error('Loop 20M+ baar chala — infinite loop? (lab ka safety guard)');
+      if (++vm.loops > loopLimit) throw new Error(L('A loop ran 20M+ times — infinite loop? (lab safety guard)', 'Loop 20M+ baar chala — infinite loop? (lab ka safety guard)'));
     },
     ...H,
     createContext: R.createContext,
@@ -235,6 +246,7 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
   let liveAttached = false;
   const listeners = [];
   let onUpdate = null;
+  let onLive = null;
   let destroyed = false;
 
   async function start() {
@@ -243,7 +255,15 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
       time: 0,
       label: '<script> (module evaluate + root.render)',
       fn: () => {
-        tracer.step(1, 'script', { title: 'Script start: tumhara module evaluate ho raha hai', text: 'Browser ne `<script>` ko ek **macrotask** ki tarah chalaya. Components define hue (abhi koi render nahi). Ab `createRoot(container).render(<App />)` call hoga.', kind: 'stack', line: 1 });
+        tracer.step(1, 'script', {
+          title: bi('Script start: your module is being evaluated', 'Script start: tumhara module evaluate ho raha hai'),
+          text: bi(
+            'The browser ran the `<script>` as a **macrotask**. Components get defined (nothing renders yet). Next, `createRoot(container).render(<App />)` is called.',
+            'Browser ne `<script>` ko ek **macrotask** ki tarah chalaya. Components define hue (abhi koi render nahi). Ab `createRoot(container).render(<App />)` call hoga.'
+          ),
+          kind: 'stack',
+          line: 1,
+        });
         const exportsObj = factory(...names.map((n) => scope[n]));
         // name contexts after their variable (like setting displayName) so the UI says "UserCtx.Provider"
         for (const [n, v] of Object.entries(exportsObj.__components)) {
@@ -258,10 +278,13 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
               .reverse()
               .find((c) => typeof c === 'function' || (c && c.$$typeof === Symbol.for('react.memo')));
           if (typeof App !== 'function' && !(App && typeof App === 'object' && App.$$typeof)) {
-            throw new Error('Koi component nahi mila. `function App() { … }` ya `export default function …` likho.');
+            throw new Error(L('No component found. Write `function App() { … }` or `export default function …`.', 'Koi component nahi mila. `function App() { … }` ya `export default function …` likho.'));
           }
           rt.line = componentLines.get(App.name ?? App.type?.name) ?? null;
-          if (!exportsObj.__default && !exportsObj.App) tracer.log('info', `Koi App / default export nahi mila — last component <${App.name || App.type?.name || 'Component'} /> ko root pe render kar rahe hain.`, { source: 'runtime' });
+          if (!exportsObj.__default && !exportsObj.App) {
+            const nm = App.name || App.type?.name || 'Component';
+            tracer.log('info', bi(`No App / default export found — rendering the last component <${nm} /> at the root.`, `Koi App / default export nahi mila — last component <${nm} /> ko root pe render kar rahe hain.`), { source: 'runtime' });
+          }
           makeRoot().render(R.createElementWithMeta({ line: rt.line }, App, null, []));
         }
       },
@@ -276,7 +299,8 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
     if (typeof spec !== 'string' && typeof spec === 'object' && (spec.nodeType || spec.type)) {
       if (spec.selector === undefined && spec.text === undefined) return spec;
     }
-    const { selector = '*', text, index = 0 } = typeof spec === 'string' ? { selector: spec } : spec;
+    const { selector = '*', index = 0 } = typeof spec === 'string' ? { selector: spec } : spec;
+    const text = typeof spec === 'string' ? undefined : T(spec.text); // may be bi({ en, hi }) → current language
     let matches = [];
     if (host.kind === 'dom') matches = [...container.querySelectorAll(selector)];
     else {
@@ -299,9 +323,14 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
     const priority = eventPriorityOf(type) || DefaultEventPriority;
     vm.currentEvent = { type, priority };
     const handlers = events.collect(target, type);
+    const names = handlers.map((h) => `\`${h.name}\``).join(', ');
+    const pri = priority === 1 ? 'DiscreteEventPriority → SyncLane' : priority === 4 ? 'ContinuousEventPriority' : 'Default';
     tracer.step(1, 'event', {
       title: `${live ? '🖱 Live' : '⌨ Scripted'} event: ${type} on ${host.describe(target)}`,
-      text: `Browser ne \`${type}\` event dispatch kiya. React ka **ek hi listener root container pe** hai (event delegation): woh target se upar **fiber tree** walk karke ${handlers.length ? handlers.map((h) => `\`${h.name}\``).join(', ') : 'koi handler nahi'} ikatthe karta hai aur unhe ek **SyntheticEvent** ke saath chalata hai. Priority: **${priority === 1 ? 'DiscreteEventPriority → SyncLane' : priority === 4 ? 'ContinuousEventPriority' : 'Default'}**. Handler ke andar ke saare setState **batch** honge.`,
+      text: bi(
+        `The browser dispatched the \`${type}\` event. React has **a single listener on the root container** (event delegation): it walks the **fiber tree** up from the target, collects ${handlers.length ? names : 'no handlers'} and runs them with one **SyntheticEvent**. Priority: **${pri}**. All setState calls inside the handler are **batched**.`,
+        `Browser ne \`${type}\` event dispatch kiya. React ka **ek hi listener root container pe** hai (event delegation): woh target se upar **fiber tree** walk karke ${handlers.length ? names : 'koi handler nahi'} ikatthe karta hai aur unhe ek **SyntheticEvent** ke saath chalata hai. Priority: **${pri}**. Handler ke andar ke saare setState **batch** honge.`
+      ),
       kind: 'macro',
       line: handlers[0] ? rt.line : null,
     });
@@ -310,6 +339,62 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
     } finally {
       vm.currentEvent = null;
     }
+  }
+
+  /* ---------------------------------------------------------------- live input (+ record / replay) */
+  // Every live interaction is reported through onLive(record) so the UI can replay it deterministically
+  // after re-running the program (e.g. after a language switch re-mounts the page).
+  const kidsOf = (n) => (host.kind === 'dom' ? n.childNodes : n.children) || [];
+  /** child-index path from the container down to `node` (null if outside the container) */
+  function pathOf(node) {
+    const path = [];
+    let n = node;
+    let guard = 0;
+    while (n && n !== container && guard++ < 500) {
+      const parent = host.kind === 'dom' ? n.parentNode : n.parent;
+      if (!parent) return null;
+      path.unshift(Array.prototype.indexOf.call(kidsOf(parent), n));
+      n = parent;
+    }
+    return n === container ? path : null;
+  }
+  function nodeAtPath(path) {
+    let n = container;
+    for (const i of path || []) {
+      n = kidsOf(n)[i];
+      if (!n) return null;
+    }
+    return n;
+  }
+  const NATIVE_FIELDS = ['key', 'code', 'clientX', 'clientY', 'shiftKey', 'ctrlKey', 'metaKey', 'altKey', 'timeStamp'];
+  function recordOf(type, target, nativeEvent, dispatched) {
+    const rec = { type, path: pathOf(target), dispatched };
+    if (target && 'value' in target && typeof target.value === 'string') rec.value = target.value;
+    if (target && typeof target.checked === 'boolean') rec.checked = target.checked;
+    const native = {};
+    for (const k of NATIVE_FIELDS) if (nativeEvent?.[k] !== undefined) native[k] = nativeEvent[k];
+    rec.native = native;
+    return rec;
+  }
+
+  /** run one live event: new macrotask → dispatch → drain the event loop for `liveHorizon` ms */
+  async function liveEvent(type, target, nativeEvent) {
+    const before = tracer.steps.length;
+    if (!vm.tasks.some((t) => t.time <= vm.now + 40)) vm.now += 40;
+    const task = vm.beginExternalTask('live', `${type} (live click/type)`, { inputAt: vm.now });
+    try {
+      dispatchNow(type, target, nativeEvent, { live: true });
+    } catch (err) {
+      reportError(err, { where: 'event' });
+    }
+    vm.busy = true;
+    try {
+      await vm.endExternalTask(task);
+      await vm.run({ until: vm.now + liveHorizon });
+    } finally {
+      vm.busy = false;
+    }
+    return before;
   }
 
   /** live DOM event from the preview */
@@ -321,29 +406,34 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
     const controlled = props && ('value' in props || 'checked' in props);
     if (type === 'submit') e.preventDefault();
     if (e.type === 'click' && e.target.closest?.('a[href]')) e.preventDefault();
-    if (!handlers.length && !controlled) return;
+    if (!handlers.length && !controlled) {
+      // no React work, but the DOM state changed (typing into an uncontrolled <input>): remember it
+      if ((type === 'input' || type === 'change') && !vm.busy) onLive?.(recordOf(type, e.target, e, false));
+      return;
+    }
     if (vm.busy) {
       onUpdate?.({ busy: true });
       return;
     }
+    onLive?.(recordOf(type, e.target, e, true));
     const before = tracer.steps.length;
-    if (!vm.tasks.some((t) => t.time <= vm.now + 40)) vm.now += 40;
-    const task = vm.beginExternalTask('live', `${type} (live click/type)`, { inputAt: vm.now });
-    try {
-      dispatchNow(type, e.target, e, { live: true });
-    } catch (err) {
-      reportError(err, { where: 'event' });
-    }
-    vm.busy = true;
-    (async () => {
-      try {
-        await vm.endExternalTask(task);
-        await vm.run({ until: vm.now + liveHorizon });
-      } finally {
-        vm.busy = false;
-        onUpdate?.({ from: before });
-      }
-    })();
+    liveEvent(type, e.target, e).finally(() => onUpdate?.({ from: before }));
+  }
+
+  /**
+   * Replay a record produced by onLive (same program + same earlier interactions → same DOM, so the
+   * child-index path finds the same element). Resolves when the simulation has drained.
+   */
+  async function replayLive(rec) {
+    if (destroyed || !rec) return false;
+    const target = nodeAtPath(rec.path);
+    if (!target) return false;
+    if (rec.value !== undefined && 'value' in target) target.value = rec.value;
+    if (rec.checked !== undefined && typeof target.checked === 'boolean') target.checked = rec.checked;
+    if (!rec.dispatched) return true;
+    const nativeEvent = { type: rec.type, target, ...(rec.native || {}), preventDefault() {}, stopPropagation() {} };
+    await liveEvent(rec.type, target, nativeEvent);
+    return true;
   }
 
   function attachLive() {
@@ -382,7 +472,7 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
         vm.scheduleEvent(time, `${ev.type} (scripted)`, () => {
           const target = findTarget(ev.target);
           if (!target) {
-            tracer.log('warn', `Script: target nahi mila (${JSON.stringify(ev.target)})`, { source: 'runtime' });
+            tracer.log('warn', bi(`Script: target not found (${JSON.stringify(ev.target)})`, `Script: target nahi mila (${JSON.stringify(ev.target)})`), { source: 'runtime' });
             return;
           }
           dispatchNow(ev.type, target, { type: ev.type, target, preventDefault() {}, stopPropagation() {} });
@@ -441,6 +531,12 @@ export function createLab({ code, host, container, level = 2, maxSteps = 4000, h
     set onUpdate(fn) {
       onUpdate = fn;
     },
+    /** called with a JSON-able record for every live preview interaction (see replayLive) */
+    set onLive(fn) {
+      onLive = fn;
+    },
+    replayLive,
+    pathOf,
     get steps() {
       return tracer.steps;
     },

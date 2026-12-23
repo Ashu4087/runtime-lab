@@ -5,7 +5,10 @@
 //   • Parse            — acorn tokens + AST (hover = highlight source range)
 //   • Real V8          — REAL output from the local Node (server/routes/v8-lab.js): bytecode, opt/deopt trace, %natives
 //   • Explained model  — simplified step-able simulation (Maps, ICs, tiers, deopts) driven by ./v8/model.js
-import { h, mount, page, panel, chip, badge, tabs, explainBox, consoleView, kvTable, api, loadCss, select, button, helpTip, renderKeyed, toast, store, rich, legend } from '../../shared/ui.js';
+// Language: UI text uses L() at render time, module constants use bi(); model step texts are bi() values
+// resolved with tr() (= shared T(); `T` here is the model's threshold table). getState()/ctx.restore keep
+// code, preset, tabs, options, step and the cached REAL results across an EN ⇄ HI switch.
+import { h, mount, page, panel, chip, badge, tabs, explainBox, consoleView, kvTable, api, loadCss, select, button, helpTip, renderKeyed, toast, store, rich, legend, L, T as tr, bi } from '../../shared/ui.js';
 import { CodeEditor } from '../../shared/editor.js';
 import { Player } from '../../shared/player.js';
 import * as acorn from '../../vendor/acorn.mjs';
@@ -22,31 +25,44 @@ const EK_GRID = [
   ['HOLEY_SMI_ELEMENTS', 'HOLEY_DOUBLE_ELEMENTS', 'HOLEY_ELEMENTS'],
 ];
 const FLAG_DEFS = [
-  { flag: '--no-concurrent-recompilation', label: 'sync compile', on: true, help: 'Optimization main thread pe turant (deterministic timeline). Real default = background thread (concurrent).' },
-  { flag: '--trace-deopt-verbose', label: 'deopt positions', on: true, help: '`--trace-deopt-verbose`: har deopt ka source position (`;;; deoptimize at <file:line:col>`) + frame translation dump.' },
-  { flag: '--trace-baseline-batch-compilation', label: 'Sparkplug batches', on: true, help: 'Sparkplug (baseline) batch compilation trace — sirf tumhare functions dikhaye jaate hain.' },
-  { flag: '--maglev', label: '--maglev', on: false, help: 'Maglev mid-tier compiler enable karo (agar is Node build mein compiled ho).' },
-  { flag: '--no-sparkplug', label: '--no-sparkplug', on: false, help: 'Baseline compiler band.' },
-  { flag: '--no-use-osr', label: '--no-use-osr', on: false, help: 'On-stack replacement band (hot top-level loops ab beech mein optimize nahi honge).' },
-  { flag: '--no-turbofan', label: '--no-turbofan', on: false, help: 'TurboFan band (sirf Ignition/Sparkplug/Maglev).' },
+  { flag: '--no-concurrent-recompilation', label: 'sync compile', on: true, help: bi('Optimize right away on the main thread (deterministic timeline). The real default is a background thread (concurrent).', 'Optimization main thread pe turant (deterministic timeline). Real default = background thread (concurrent).') },
+  { flag: '--trace-deopt-verbose', label: 'deopt positions', on: true, help: bi('`--trace-deopt-verbose`: the source position of every deopt (`;;; deoptimize at <file:line:col>`) + the frame translation dump.', '`--trace-deopt-verbose`: har deopt ka source position (`;;; deoptimize at <file:line:col>`) + frame translation dump.') },
+  { flag: '--trace-baseline-batch-compilation', label: 'Sparkplug batches', on: true, help: bi('Sparkplug (baseline) batch compilation trace — only your functions are shown.', 'Sparkplug (baseline) batch compilation trace — sirf tumhare functions dikhaye jaate hain.') },
+  { flag: '--maglev', label: '--maglev', on: false, help: bi('Enable the Maglev mid-tier compiler (if this Node build includes it).', 'Maglev mid-tier compiler enable karo (agar is Node build mein compiled ho).') },
+  { flag: '--no-sparkplug', label: '--no-sparkplug', on: false, help: bi('Baseline compiler off.', 'Baseline compiler band.') },
+  { flag: '--no-use-osr', label: '--no-use-osr', on: false, help: bi('On-stack replacement off (hot top-level loops are no longer optimized in the middle of the loop).', 'On-stack replacement band (hot top-level loops ab beech mein optimize nahi honge).') },
+  { flag: '--no-turbofan', label: '--no-turbofan', on: false, help: bi('TurboFan off (only Ignition/Sparkplug/Maglev).', 'TurboFan band (sirf Ignition/Sparkplug/Maglev).') },
 ];
+
+/** All language variants of a preset's code (preset code may be bi(en, hi)). */
+const presetCodes = (pr) => (pr ? (typeof pr.code === 'string' ? [pr.code] : [pr.code.en, pr.code.hi].filter((c) => c != null)) : []);
+/** true when `code` is the unmodified preset code in ANY language (then it is reloaded in the current language). */
+const isPresetCode = (pr, code) => code != null && presetCodes(pr).includes(code);
+/** Character offset of a 1-based line / 0-based column. */
+function offsetOf(code, line, column) {
+  const lines = code.split('\n');
+  let off = 0;
+  for (let i = 0; i < line - 1 && i < lines.length; i++) off += lines[i].length + 1;
+  return off + column;
+}
 
 export default {
   async mount(el, ctx) {
     await loadCss(new URL('./v8.css', import.meta.url));
+    const R = ctx?.restore && ctx.restore.v8 === 1 ? ctx.restore : null; // state from before a language switch
 
     /* ------------------------------------------------------------ state */
     const st = {
-      presetId: store.get('v8:preset', PRESETS[0].id),
+      presetId: R?.presetId ?? store.get('v8:preset', PRESETS[0].id),
       code: null,
       analysis: null,
       model: null,
-      modelOpts: { maglev: store.get('v8:maglev', true) },
-      real: { bytecode: null, trace: null, natives: null, error: null, loading: false, info: null },
-      realFn: null,
+      modelOpts: { maglev: R ? !!R.maglev : store.get('v8:maglev', true) },
+      real: { bytecode: null, trace: null, natives: null, error: null, loading: false, info: R?.real?.info ?? null },
+      realFn: R?.realFn ?? null,
       flags: new Set(store.get('v8:flags', FLAG_DEFS.filter((f) => f.on).map((f) => f.flag))),
       selection: null, // {type:'map'|'site'|'fn'|'obj', id}
-      showInternal: false,
+      showInternal: !!R?.showInternal,
       activeTab: 'model',
       lastRunAt: 0,
     };
@@ -69,19 +85,29 @@ export default {
     const p = page({
       eyebrow: 'Browser JS Runtime',
       title: 'V8 Engine Internals',
-      tagline:
-        'Source → **tokens** → **AST** → Ignition **bytecode** → **feedback / inline caches** → **TurboFan** → **deopt**. Real tab = tumhare local Node ka asli V8 output; Explained tab = step-by-step **simplified model**.',
+      tagline: L(
+        'Source → **tokens** → **AST** → Ignition **bytecode** → **feedback / inline caches** → **TurboFan** → **deopt**. Real tab = the real V8 output of your local Node; Explained tab = a step-by-step **simplified model**.',
+        'Source → **tokens** → **AST** → Ignition **bytecode** → **feedback / inline caches** → **TurboFan** → **deopt**. Real tab = tumhare local Node ka asli V8 output; Explained tab = step-by-step **simplified model**.'
+      ),
       theory: THEORY,
     });
     el.append(h('div', { class: 'bx-v8' }, p.root));
 
-    const editor = new CodeEditor({ value: store.get(`v8:code:${preset0.id}`, preset0.code), jsx: false, onRun: () => run(), maxHeight: '40vh', minHeight: '200px' });
-    const explain = explainBox('**Run** dabao (ya Ctrl+Enter). Parse, Real V8 aur Explained model — teeno ek saath bharenge.');
+    // Initial code: restored code, else the user's saved edit, else the preset in the current language.
+    // Unmodified preset code (any language) is always (re)loaded in the current language.
+    const saved = R ? (R.pristine ? null : R.code) : store.get(`v8:code:${preset0.id}`, null);
+    const initialCode = saved != null && !isPresetCode(preset0, saved) ? saved : tr(preset0.code);
+    const editor = new CodeEditor({ value: initialCode, jsx: false, onRun: () => run(), maxHeight: '40vh', minHeight: '200px' });
+    if (R?.breakpoints?.length) {
+      editor.breakpoints = new Set(R.breakpoints);
+      editor.setValue(editor.getValue()); // re-renders the gutter (drops breakpoints beyond the last line)
+    }
+    const explain = explainBox(L('Press **Run** (or Ctrl+Enter). Parse, Real V8 and the Explained model all fill in together.', '**Run** dabao (ya Ctrl+Enter). Parse, Real V8 aur Explained model — teeno ek saath bharenge.'));
     let baseExplain = null;
     // explainBox() maps kind → var(--c-<kind>); ok/warn/err live in --ok/--warn/--err, so set those ourselves.
     const STATUS_VAR = { ok: 'var(--ok)', warn: 'var(--warn)', err: 'var(--err)' };
     const applyExplain = (o) => {
-      explain.set({ ...o, title: String(o.title ?? '').replace(/\*\*|`/g, '') });
+      explain.set({ ...o, title: String(tr(o.title) ?? '').replace(/\*\*|`/g, '') });
       if (STATUS_VAR[o.kind]) explain.root.style.setProperty('--k', STATUS_VAR[o.kind]);
     };
     const setExplain = (o, sticky = true) => {
@@ -97,7 +123,7 @@ export default {
         st.presetId = id;
         store.set('v8:preset', id);
         const pr = PRESETS.find((x) => x.id === id);
-        editor.setValue(pr.code);
+        editor.setValue(tr(pr.code));
         editor.clearMarks();
         mount(presetNote, rich(pr.note));
         st.realFn = null;
@@ -110,12 +136,12 @@ export default {
     const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: 'Parse + model + real V8 (Ctrl+Enter)' });
     const resetBtn = button('↺', () => {
       const pr = PRESETS.find((x) => x.id === st.presetId);
-      editor.setValue(pr.code);
+      editor.setValue(tr(pr.code));
       store.del(`v8:code:${pr.id}`);
       run();
-    }, { small: true, icon: true, title: 'Preset ka original code wapas lao' });
+    }, { small: true, icon: true, title: L("Restore the preset's original code", 'Preset ka original code wapas lao') });
 
-    const player = new Player({ onStep: (s, i) => drawStep(s, i), label: (s) => s.title });
+    const player = new Player({ onStep: (s, i) => drawStep(s, i), label: (s) => String(tr(s.title) ?? '') });
     player.isBreak = (s) => editor.breakpoints.has(s.line);
     // Work-around for shared Player: its scrub 'input' handler calls pause() → _updateUi() which resets
     // scrub.value to the current index *before* reading it, so dragging the timeline never moves.
@@ -130,13 +156,13 @@ export default {
     player.root.addEventListener('input', onScrub, true);
     const playerWrap = h('div', { class: 'col gap-4' }, h('div', { class: 'tiny faint bx-v8-player-label' }, '🧠 Explained model steps (simplified) — ◀ ▶ / Space / gutter breakpoints'), player.root);
 
-    const focusBar = h('div', { class: 'bx-v8-focus', 'data-empty': 'Token / AST node / bytecode row pe hover karo → source range yahan dikhega' });
+    const focusBar = h('div', { class: 'bx-v8-focus', 'data-empty': L('Hover a token / AST node / bytecode row → its source range shows here', 'Token / AST node / bytecode row pe hover karo → source range yahan dikhega') });
 
 
     /* ------------------------------------------------------------ pipeline strip */
     const pipe = h('div', { class: 'bx-v8-pipe', role: 'navigation', 'aria-label': 'V8 pipeline' });
     const STAGES = [
-      { id: 'source', label: 'Source', tab: 'parse', help: 'Tumhara JS text (UTF-16).' },
+      { id: 'source', label: 'Source', tab: 'parse', help: L('Your JS text (UTF-16).', 'Tumhara JS text (UTF-16).') },
       { id: 'tokens', label: 'Tokens', tab: 'parse', sub: 'tokens', help: 'Scanner: characters → tokens.' },
       { id: 'ast', label: 'AST', tab: 'parse', sub: 'ast', help: 'Parser: tokens → syntax tree (inner functions lazy/pre-parsed).' },
       { id: 'bytecode', label: 'Bytecode', tab: 'real', sub: 'bytecode', help: 'Ignition bytecode (REAL, --print-bytecode).' },
@@ -160,8 +186,22 @@ export default {
     }
 
     /* ------------------------------------------------------------ PARSE tab */
-    const tokPanel = panel({ title: 'Scanner → tokens', kind: 'stack', help: 'acorn ke tokenizer se (V8 ka scanner bhi yahi karta hai). Har chip = ek token; neeche uska **type**. Hover → source range highlight. Whitespace & comments scanner skip karta hai.' });
-    const astPanel = panel({ title: 'Parser → AST', kind: 'stack', help: 'Abstract Syntax Tree (ESTree format, acorn). Node pe hover → source range; click → details. V8 inner functions ko pehle sirf **pre-parse** karta hai; poora AST pehli call pe banta hai.' });
+    const tokPanel = panel({
+      title: 'Scanner → tokens',
+      kind: 'stack',
+      help: L(
+        "From acorn's tokenizer (V8's scanner does the same). Each chip = one token, with its **type** below. Hover → highlights the source range. The scanner skips whitespace & comments.",
+        'acorn ke tokenizer se (V8 ka scanner bhi yahi karta hai). Har chip = ek token; neeche uska **type**. Hover → source range highlight. Whitespace & comments scanner skip karta hai.'
+      ),
+    });
+    const astPanel = panel({
+      title: 'Parser → AST',
+      kind: 'stack',
+      help: L(
+        'Abstract Syntax Tree (ESTree format, acorn). Hover a node → source range; click → details. V8 only **pre-parses** inner functions at first; the full AST is built on the first call.',
+        'Abstract Syntax Tree (ESTree format, acorn). Node pe hover → source range; click → details. V8 inner functions ko pehle sirf **pre-parse** karta hai; poora AST pehli call pe banta hai.'
+      ),
+    });
     const astDetail = h('div', { class: 'bx-v8-astdetail small' });
     const parseRoot = h('div', { class: 'col gap-12' }, tokPanel.root, astPanel.root);
 
@@ -169,7 +209,7 @@ export default {
     const realHead = h('div', { class: 'bx-v8-realhead' });
     const fnSelWrap = h('span', { class: 'row center gap-4' });
     const flagRow = h('div', { class: 'bx-v8-flags' });
-    const realRunBtn = button('⚙ Run on real V8', () => runReal(), { small: true, variant: 'primary', title: 'Sirf Real V8 dobara chalao' });
+    const realRunBtn = button('⚙ Run on real V8', () => runReal(), { small: true, variant: 'primary', title: L('Run only Real V8 again', 'Sirf Real V8 dobara chalao') });
     const realStatus = h('div', { class: 'bx-v8-realstatus small' });
     const bcBody = h('div', { class: 'col gap-8' });
     const trBody = h('div', { class: 'col gap-8' });
@@ -182,7 +222,7 @@ export default {
         { id: 'natives', label: '③ Shapes & status (%natives)', render: () => ntBody },
         { id: 'raw', label: 'Raw', render: () => rawBody },
       ],
-      { initial: 'bytecode' }
+      { initial: R?.realTab || 'bytecode' }
     );
     const realRoot = h(
       'div',
@@ -205,16 +245,50 @@ export default {
       'div',
       { class: 'row center gap-8 wrap bx-v8-modelhead' },
       badge('SIMPLIFIED MODEL', 'warn'),
-      h('label', { class: 'field', title: 'Chrome mein Maglev ON hai; is lab ke Node 22 build mein compiled nahi.' }, maglevCb, 'Maglev tier (Chrome-like)'),
+      h('label', { class: 'field', title: L("Maglev is ON in Chrome; it is not compiled into this lab's Node 22 build.", 'Chrome mein Maglev ON hai; is lab ke Node 22 build mein compiled nahi.') }, maglevCb, 'Maglev tier (Chrome-like)'),
       h('span', { class: 'tiny faint' }, `thresholds ≈ V8 12 defaults: feedback ${T.FEEDBACK} · Maglev ${T.MAGLEV} · TurboFan ${T.TURBOFAN} calls`),
-      helpTip('Ye **simplified model** hai: calls ginta hai (V8 asal mein budget ≈ bytecode size × invocations ginta hai), OSR / inlining / field representation / slack tracking details nahi. Har concept ko **Real V8** tab se cross-check karo (e.g. deopt reasons exactly wahi aane chahiye).')
+      helpTip(
+        bi(
+          'This is a **simplified model**: it counts calls (real V8 counts a budget ≈ bytecode size × invocations) and leaves out the details of OSR / inlining / field representation / slack tracking. Cross-check every concept in the **Real V8** tab (e.g. the deopt reasons should match exactly).',
+          'Ye **simplified model** hai: calls ginta hai (V8 asal mein budget ≈ bytecode size × invocations ginta hai), OSR / inlining / field representation / slack tracking details nahi. Har concept ko **Real V8** tab se cross-check karo (e.g. deopt reasons exactly wahi aane chahiye).'
+        )
+      )
     );
-    const mapsPanel = panel({ title: 'Hidden classes (Maps) — transition tree', kind: 'heap', help: 'Har box ek **Map** (hidden class). Edge `+x` = transition (property add). Badges = kaunse variables abhi is Map pe hain. Click → inspector. Dictionary maps (slow) dashed. Real: `%DebugPrint` / `%HaveSameMap` (Real → Shapes).' });
-    const icPanel = panel({ title: 'Inline caches & type feedback', kind: 'ok', className: 'bx-v8-icpanel', help: 'Har property access / operator ek **feedback slot**. IC: uninitialized → **monomorphic** (1 map) → polymorphic (2–4) → **megamorphic**. Operators: None → SignedSmall → Number → Any. Feedback vector ~8 calls ke baad hi banta hai.' });
-    const tierPanel = panel({ title: 'Tiers — Ignition → Sparkplug → Maglev → TurboFan', kind: 'stack', help: 'Har function ka current tier + calls. Progress bar = agla tier kitna door (simplified thresholds). ⚠ = deopts. Real: `--trace-opt` timeline.' });
-    const ekPanel = panel({ title: 'Elements kinds (arrays)', kind: 'heap', help: 'Arrays ke elements kind lattice: transitions sirf → (SMI→DOUBLE→ELEMENTS) aur ↓ (PACKED→HOLEY), kabhi wapas nahi.' });
-    const inspPanel = panel({ title: 'Inspector', kind: 'heap', help: 'Kisi Map / IC / function / object pe click karo. Default: current step ka focus.' });
-    const evPanel = panel({ title: 'Events timeline', kind: 'stack', help: 'Har important event (map, IC, tier-up, deopt). Click → us step pe jao.' });
+    const mapsPanel = panel({
+      title: 'Hidden classes (Maps) — transition tree',
+      kind: 'heap',
+      help: L(
+        'Each box is a **Map** (hidden class). Edge `+x` = a transition (property added). Badges = which variables are on this Map right now. Click → inspector. Dictionary maps (slow) are dashed. Real: `%DebugPrint` / `%HaveSameMap` (Real → Shapes).',
+        'Har box ek **Map** (hidden class). Edge `+x` = transition (property add). Badges = kaunse variables abhi is Map pe hain. Click → inspector. Dictionary maps (slow) dashed. Real: `%DebugPrint` / `%HaveSameMap` (Real → Shapes).'
+      ),
+    });
+    const icPanel = panel({
+      title: 'Inline caches & type feedback',
+      kind: 'ok',
+      className: 'bx-v8-icpanel',
+      help: L(
+        'Every property access / operator has a **feedback slot**. IC: uninitialized → **monomorphic** (1 map) → polymorphic (2–4) → **megamorphic**. Operators: None → SignedSmall → Number → Any. The feedback vector is only created after ~8 calls.',
+        'Har property access / operator ek **feedback slot**. IC: uninitialized → **monomorphic** (1 map) → polymorphic (2–4) → **megamorphic**. Operators: None → SignedSmall → Number → Any. Feedback vector ~8 calls ke baad hi banta hai.'
+      ),
+    });
+    const tierPanel = panel({
+      title: 'Tiers — Ignition → Sparkplug → Maglev → TurboFan',
+      kind: 'stack',
+      help: L(
+        'Current tier + calls of every function. Progress bar = how far away the next tier is (simplified thresholds). ⚠ = deopts. Real: `--trace-opt` timeline.',
+        'Har function ka current tier + calls. Progress bar = agla tier kitna door (simplified thresholds). ⚠ = deopts. Real: `--trace-opt` timeline.'
+      ),
+    });
+    const ekPanel = panel({
+      title: 'Elements kinds (arrays)',
+      kind: 'heap',
+      help: L(
+        'The elements kind lattice of arrays: transitions only go → (SMI→DOUBLE→ELEMENTS) and ↓ (PACKED→HOLEY), never back.',
+        'Arrays ke elements kind lattice: transitions sirf → (SMI→DOUBLE→ELEMENTS) aur ↓ (PACKED→HOLEY), kabhi wapas nahi.'
+      ),
+    });
+    const inspPanel = panel({ title: 'Inspector', kind: 'heap', help: L('Click any Map / IC / function / object. Default: the focus of the current step.', 'Kisi Map / IC / function / object pe click karo. Default: current step ka focus.') });
+    const evPanel = panel({ title: 'Events timeline', kind: 'stack', help: L('Every important event (map, IC, tier-up, deopt). Click → jump to that step.', 'Har important event (map, IC, tier-up, deopt). Click → us step pe jao.') });
     const modelConsole = consoleView({ maxHeight: '160px' });
     const conPanel = panel({ title: 'Console (model)', kind: 'stack' });
     conPanel.body.append(modelConsole.root);
@@ -229,7 +303,7 @@ export default {
         { id: 'model', label: '🧠 Explained model', render: () => modelRoot },
       ],
       {
-        initial: 'model',
+        initial: R?.tab || 'model',
         onChange: (id) => {
           st.activeTab = id;
           inspPanel.root.classList.toggle('hidden', id !== 'model');
@@ -289,11 +363,18 @@ export default {
     }
 
     /* ------------------------------------------------------------ RUN */
-    async function run() {
+    /**
+     * @param {{step?:number, selection?:object, cachedReal?:object}} [restore]  used after a language switch:
+     *   jump to `step`, keep the inspector selection and reuse the cached REAL results (no new server run).
+     */
+    async function run(restore = null) {
       const code = editor.getValue();
       st.code = code;
-      st.selection = null;
-      store.set(`v8:code:${st.presetId}`, code);
+      st.selection = restore?.selection ?? null;
+      // unmodified preset code (any language) is not saved, so a reload shows it in the current language
+      const pr = PRESETS.find((x) => x.id === st.presetId);
+      if (isPresetCode(pr, code)) store.del(`v8:code:${st.presetId}`);
+      else store.set(`v8:code:${st.presetId}`, code);
       sticky = [];
       editor.clearMarks();
       mount(focusBar);
@@ -306,7 +387,15 @@ export default {
           editor.mark(e.line, 'error');
           editor.setActiveLine(e.line, 'error');
         }
-        setExplain({ title: `SyntaxError${e.line ? ` (line ${e.line}:${(e.column ?? 0) + 1})` : ''}`, text: `${e.message}\nParser ne yahan token sequence ko grammar se match nahi kar paya. Line highlight dekho, fix karo, phir Run.`, kind: 'err', icon: '⛔' });
+        setExplain({
+          title: `SyntaxError${e.line ? ` (line ${e.line}:${(e.column ?? 0) + 1})` : ''}`,
+          text: L(
+            `${e.message}\nThe parser could not match the token sequence here to the grammar. Look at the highlighted line, fix it, then Run.`,
+            `${e.message}\nParser ne yahan token sequence ko grammar se match nahi kar paya. Line highlight dekho, fix karo, phir Run.`
+          ),
+          kind: 'err',
+          icon: '⛔',
+        });
         renderParseError(e);
         player.load([]);
         mount(modelMsg, h('div', { class: 'error-box small' }, `SyntaxError line ${e.line ?? '?'}: ${e.message}`));
@@ -318,11 +407,26 @@ export default {
         return;
       }
       renderParse(a);
-      runModel();
-      runReal();
+      runModel(restore?.step ?? 0);
+      if (restore?.cachedReal) useCachedReal(restore.cachedReal, code);
+      else runReal();
     }
 
-    function runModel() {
+    /** Rebuild the REAL tabs from results cached before a language switch (positions remapped if only comments changed). */
+    function useCachedReal(c, code) {
+      if (c.code !== code && c.bytecode) {
+        // a preset reloaded in the other language: only comment text differs, so line/column are the same
+        for (const fn of c.bytecode.parsed?.functions || []) {
+          for (const ins of fn.instructions || []) if (ins.line != null && ins.column != null) ins.pos = offsetOf(code, ins.line, ins.column);
+        }
+      }
+      st.real = { ...st.real, bytecode: c.bytecode, trace: c.trace, natives: c.natives, info: c.info ?? st.real.info, error: null, loading: false };
+      renderFlags();
+      renderFnSelect();
+      renderReal();
+    }
+
+    function runModel(startAt = 0) {
       const code = st.code ?? editor.getValue();
       let res;
       try {
@@ -341,22 +445,31 @@ export default {
             'div',
             { class: `bx-v8-msg k-${e.kind === 'runtime' ? 'err' : 'warn'}` },
             h('b', null, e.kind === 'unsupported' ? '🚧 Model limit: ' : e.kind === 'limit' ? '⏱ ' : e.kind === 'runtime' ? '💥 ' : '⚠ '),
-            e.message,
+            tr(e.message),
             e.line ? ` (line ${e.line})` : '',
-            e.kind === 'unsupported' ? h('div', { class: 'tiny muted' }, 'Model ek chhota teaching-interpreter hai. Pichhle steps phir bhi dekh sakte ho; poore code ke liye Real V8 tab.') : null
+            e.kind === 'unsupported'
+              ? h('div', { class: 'tiny muted' }, L('The model is a small teaching interpreter. You can still look at the earlier steps; use the Real V8 tab for the full code.', 'Model ek chhota teaching-interpreter hai. Pichhle steps phir bhi dekh sakte ho; poore code ke liye Real V8 tab.'))
+              : null
           )
         );
         if (e.line) addSticky(e.line, e.kind === 'runtime' ? 'error' : 'hint');
       }
-      if (res.capped) modelMsg.append(h('div', { class: 'bx-v8-msg k-warn' }, `Trace bahut lamba hai — pehle ${res.steps.length} steps hi record kiye (infinite loop / bahut events?).`));
-      player.load(res.steps);
+      if (res.capped)
+        modelMsg.append(
+          h(
+            'div',
+            { class: 'bx-v8-msg k-warn' },
+            L(`The trace is very long — only the first ${res.steps.length} steps were recorded (infinite loop / too many events?).`, `Trace bahut lamba hai — pehle ${res.steps.length} steps hi record kiye (infinite loop / bahut events?).`)
+          )
+        );
+      player.load(res.steps, { startAt: Math.max(0, Math.min(startAt, res.steps.length - 1)) });
       if (!res.steps.length) drawEmptyModel();
     }
 
     /* ------------------------------------------------------------ PARSE rendering */
     function renderParseError(e) {
       mount(tokPanel.body, h('div', { class: 'error-box small' }, `SyntaxError (line ${e.line ?? '?'}): ${e.message}`));
-      mount(astPanel.body, h('div', { class: 'faint small' }, 'AST nahi bana — pehle syntax error theek karo.'));
+      mount(astPanel.body, h('div', { class: 'faint small' }, L('No AST was built — fix the syntax error first.', 'AST nahi bana — pehle syntax error theek karo.')));
     }
 
     function tokCat(t) {
@@ -398,7 +511,7 @@ export default {
         tokPanel.body,
         h('div', { class: 'row wrap gap-8 small muted bx-v8-tokstats' }, `${toks.length} tokens`, ...Object.entries(counts).map(([k, n]) => h('span', { class: `bx-v8-tokkey bx-v8-tok--${k}` }, `${{ kw: 'keyword', name: 'identifier', num: 'number', str: 'string', punc: 'punctuator' }[k] || k}: ${n}`))),
         wrap,
-        toks.length > LIMIT ? h('div', { class: 'tiny faint' }, `… aur ${toks.length - LIMIT} tokens (pehle ${LIMIT} dikhaye)`) : null
+        toks.length > LIMIT ? h('div', { class: 'tiny faint' }, L(`… and ${toks.length - LIMIT} more tokens (showing the first ${LIMIT})`, `… aur ${toks.length - LIMIT} tokens (pehle ${LIMIT} dikhaye)`)) : null
       );
       // AST
       let nodes = 0;
@@ -450,17 +563,24 @@ export default {
       };
       const tree = h('div', { class: 'bx-v8-ast' }, build(a.ast, null, 0));
       setStage('ast', `${Math.min(nodes, MAX_NODES)} nodes`);
-      mount(astDetail, h('span', { class: 'faint' }, 'Kisi node pe click karo → uske fields yahan.'));
+      mount(astDetail, h('span', { class: 'faint' }, L('Click a node → its fields show here.', 'Kisi node pe click karo → uske fields yahan.')));
       const fnNames = a.functionNames.map((f) => f.name);
       mount(
         astPanel.body,
         h(
           'div',
           { class: 'small muted', style: 'margin-bottom:6px' },
-          rich(fnNames.length ? `Functions (SharedFunctionInfo names): ${fnNames.map((n) => `\`${n}\``).join(', ')} — inme se zyada-tar abhi **lazy** (pre-parsed) hain.` : 'Koi named function nahi.')
+          rich(
+            fnNames.length
+              ? L(
+                  `Functions (SharedFunctionInfo names): ${fnNames.map((n) => `\`${n}\``).join(', ')} — most of them are still **lazy** (pre-parsed).`,
+                  `Functions (SharedFunctionInfo names): ${fnNames.map((n) => `\`${n}\``).join(', ')} — inme se zyada-tar abhi **lazy** (pre-parsed) hain.`
+                )
+              : L('No named functions.', 'Koi named function nahi.')
+          )
         ),
         tree,
-        nodes > MAX_NODES ? h('div', { class: 'tiny faint' }, `AST bahut bada — pehle ${MAX_NODES} nodes dikhaye.`) : null,
+        nodes > MAX_NODES ? h('div', { class: 'tiny faint' }, L(`The AST is very large — showing the first ${MAX_NODES} nodes.`, `AST bahut bada — pehle ${MAX_NODES} nodes dikhaye.`)) : null,
         astDetail
       );
     }
@@ -512,7 +632,18 @@ export default {
       mount(
         astDetail,
         kvTable(rows),
-        isFn ? h('div', { class: 'tiny muted', style: 'margin-top:4px' }, rich('V8: is function ke liye ek **SharedFunctionInfo** banta hai. Top-level ke andar hai toh pehle **pre-parse** hota hai; bytecode pehli call pe.')) : null
+        isFn
+          ? h(
+              'div',
+              { class: 'tiny muted', style: 'margin-top:4px' },
+              rich(
+                L(
+                  'V8: this function gets a **SharedFunctionInfo**. Inside the top level it is **pre-parsed** first; the bytecode comes on the first call.',
+                  'V8: is function ke liye ek **SharedFunctionInfo** banta hai. Top-level ke andar hai toh pehle **pre-parse** hota hai; bytecode pehli call pe.'
+                )
+              )
+            )
+          : null
       );
     }
 
@@ -537,7 +668,13 @@ export default {
           });
           return h(
             'label',
-            { class: `field bx-v8-flag${unsupported ? ' is-off' : ''}`, title: `${f.help}${unsupported ? ' — is Node mein ye flag nahi hai' : ''}${maglevOff ? ' — ⚠ is Node build mein Maglev compiled nahi (v8_enable_maglev=0), flag ka asar nahi hoga' : ''}` },
+            {
+              class: `field bx-v8-flag${unsupported ? ' is-off' : ''}`,
+              title:
+                tr(f.help) +
+                (unsupported ? L(' — this Node does not have this flag', ' — is Node mein ye flag nahi hai') : '') +
+                (maglevOff ? L(' — ⚠ Maglev is not compiled into this Node build (v8_enable_maglev=0), so the flag has no effect', ' — ⚠ is Node build mein Maglev compiled nahi (v8_enable_maglev=0), flag ka asar nahi hoga') : ''),
+            },
             cb,
             h('code', null, f.label)
           );
@@ -561,14 +698,15 @@ export default {
               ` from your local Node ${nv} (V8 ${v8})`,
               info ? h('span', { class: 'tiny faint' }, ` · ${info.platform}/${info.arch} · Maglev in build: ${info.maglevBuild == null ? '?' : Number(info.maglevBuild) ? 'yes' : 'no'} · pointer compression: ${info.pointerCompression == null ? '?' : Number(info.pointerCompression) ? 'yes (31-bit Smi)' : 'no (32-bit Smi)'}`) : null
             )
-          : h('div', { class: 'bx-v8-realbadge is-pending' }, 'REAL V8 output — Run dabao (code ek child `node` process mein chalega)')
+          : h('div', { class: 'bx-v8-realbadge is-pending' }, L('REAL V8 output — press Run (the code runs in a child `node` process)', 'REAL V8 output — Run dabao (code ek child `node` process mein chalega)'))
       );
     }
 
     function renderFnSelect() {
       const names = st.analysis?.ok ? st.analysis.functionNames.map((f) => f.name) : [];
       const pr = PRESETS.find((x) => x.id === st.presetId);
-      if (!st.realFn || (!names.includes(st.realFn) && st.realFn !== '')) st.realFn = names.includes(pr?.fn) ? pr.fn : names[0] ?? '';
+      // '' = "(anonymous / top-level)" is a valid choice; only null / unknown names fall back to the preset's function
+      if (st.realFn == null || (st.realFn !== '' && !names.includes(st.realFn))) st.realFn = names.includes(pr?.fn) ? pr.fn : names[0] ?? '';
       const opts = names.map((n) => ({ value: n, label: `${n}()` }));
       opts.push({ value: '', label: '(anonymous / top-level)' });
       const sel = select(opts, st.realFn, (v) => {
@@ -600,7 +738,7 @@ export default {
       abort = ac;
       st.real.loading = true;
       st.real.error = null;
-      mount(realStatus, h('span', { class: 'spinner' }), ' child `node` process chal raha hai…');
+      mount(realStatus, h('span', { class: 'spinner' }), L(' child `node` process running…', ' child `node` process chal raha hai…'));
       setStage('bytecode', '…');
       setStage('opt', '…');
       setStage('deopt', '…');
@@ -632,8 +770,13 @@ export default {
         const box = h(
           'div',
           { class: 'bx-v8-msg k-warn' },
-          h('b', null, '⚙ Real V8 route nahi mila. '),
-          rich('Server restart karo (`node server.js`) taaki naya route `server/routes/v8-lab.js` load ho, phir page reload karke **Run** dabao.')
+          h('b', null, L('⚙ Real V8 route not found. ', '⚙ Real V8 route nahi mila. ')),
+          rich(
+            L(
+              'Restart the server (`node server.js`) so the new route `server/routes/v8-lab.js` gets loaded, then reload the page and press **Run**.',
+              'Server restart karo (`node server.js`) taaki naya route `server/routes/v8-lab.js` load ho, phir page reload karke **Run** dabao.'
+            )
+          )
         );
         for (const b of [bcBody, trBody, ntBody, rawBody]) mount(b, box.cloneNode(true));
         setStage('bytecode', '?', 'warn');
@@ -654,7 +797,7 @@ export default {
     function runInfoLine(r) {
       if (!r) return null;
       const bits = [];
-      if (r.timedOut) bits.push(badge('timeout (8 s) — process kill kiya', 'err'));
+      if (r.timedOut) bits.push(badge(L('timeout (8 s) — process killed', 'timeout (8 s) — process kill kiya'), 'err'));
       if (r.truncated) bits.push(badge('output capped (512 KB)', 'warn'));
       if (r.runtimeError) bits.push(badge(`runtime error${r.runtimeErrorLine ? ` (line ${r.runtimeErrorLine})` : ''}`, 'err'));
       if (r.skippedFlags?.length) bits.push(badge(`skipped (unsupported): ${r.skippedFlags.join(' ')}`, 'warn'));
@@ -672,7 +815,7 @@ export default {
     function renderBytecode() {
       const r = st.real.bytecode;
       if (!r) {
-        mount(bcBody, h('div', { class: 'faint small' }, 'Run ke baad yahan REAL Ignition bytecode aayega.'));
+        mount(bcBody, h('div', { class: 'faint small' }, L('After Run, the REAL Ignition bytecode appears here.', 'Run ke baad yahan REAL Ignition bytecode aayega.')));
         setStage('bytecode', '—');
         return;
       }
@@ -688,8 +831,11 @@ export default {
             { class: 'bx-v8-msg k-warn' },
             rich(
               fnName === ''
-                ? 'Top-level/anonymous ke liye kuch print nahi hua.'
-                : `\`${fnName}\` ka **koi bytecode print nahi hua** — matlab ye function **kabhi call hi nahi hua**: V8 ne isse sirf **pre-parse** kiya (lazy parsing), bytecode banaya hi nahi! (Exception: \`(function …)\` jaise parenthesized function expressions **PIFE heuristic** se eagerly compile hote hain.)`
+                ? L('Nothing was printed for top-level/anonymous.', 'Top-level/anonymous ke liye kuch print nahi hua.')
+                : L(
+                    `**No bytecode was printed** for \`${fnName}\` — so this function was **never called**: V8 only **pre-parsed** it (lazy parsing) and never built its bytecode! (Exception: parenthesized function expressions like \`(function …)\` are compiled eagerly by the **PIFE heuristic**.)`,
+                    `\`${fnName}\` ka **koi bytecode print nahi hua** — matlab ye function **kabhi call hi nahi hua**: V8 ne isse sirf **pre-parse** kiya (lazy parsing), bytecode banaya hi nahi! (Exception: \`(function …)\` jaise parenthesized function expressions **PIFE heuristic** se eagerly compile hote hain.)`
+                  )
             )
           )
         );
@@ -717,7 +863,7 @@ export default {
             setExplain(
               {
                 title: `${ins.opcode}${ins.operandsText ? ' ' + ins.operandsText : ''}  (@${ins.offset})`,
-                text: `${info.text}${ops.length ? '\n' + ops.map((o) => `• \`${o.raw}\` → ${o.text}`).join('\n') : ''}${ins.pos != null ? `\nSource position: ${ins.posKind} @ char ${ins.pos}${ins.line ? ` (line ${ins.line})` : ''} — click karo → highlight.` : ''}`,
+                text: `${info.text}${ops.length ? '\n' + ops.map((o) => `• \`${o.raw}\` → ${o.text}`).join('\n') : ''}${ins.pos != null ? `\nSource position: ${ins.posKind} @ char ${ins.pos}${ins.line ? ` (line ${ins.line})` : ''} — ${L('click → highlight.', 'click karo → highlight.')}` : ''}`,
                 kind: info.family === 'prop' ? 'heap' : info.family === 'jump' ? 'macro' : info.family === 'call' ? 'webapi' : 'stack',
                 icon: '🔧',
               },
@@ -734,7 +880,7 @@ export default {
             if (ins.pos != null && ins.pos <= st.code.length) {
               const end = tokenEndAt(ins.pos);
               focusRange(ins.pos, end, `${ins.opcode} @${ins.offset}`);
-            } else mount(focusBar, h('span', { class: 'faint small' }, `${ins.opcode}: is instruction ka apna source position nahi hai (pichhli position se cover hota hai).`));
+            } else mount(focusBar, h('span', { class: 'faint small' }, L(`${ins.opcode}: this instruction has no source position of its own (the previous position covers it).`, `${ins.opcode}: is instruction ka apna source position nahi hai (pichhli position se cover hota hai).`)));
           });
           bcRows.push({ fi, offset: ins.offset, tr });
           return tr;
@@ -774,7 +920,7 @@ export default {
               'details',
               { class: 'bx-v8-sub', open: true },
               h('summary', null, `Handler table — try/catch (${fn.handlers.length})`),
-              h('div', { class: 'tiny muted' }, 'Bytecode range [from, to) ke andar exception aaye toh handler offset pe jump (catch block). Click → rows highlight.'),
+              h('div', { class: 'tiny muted' }, L('If an exception happens inside the bytecode range [from, to), execution jumps to the handler offset (catch block). Click → highlights the rows.', 'Bytecode range [from, to) ke andar exception aaye toh handler offset pe jump (catch block). Click → rows highlight.')),
               ...fn.handlers.map((hd) => {
                 const b = h('button', { class: 'btn btn--sm', type: 'button' }, `try: @${hd.from}–@${hd.to}  →  catch @${hd.handler}`);
                 b.addEventListener('click', () => {
@@ -789,7 +935,14 @@ export default {
         }
         out.push(pnl.root);
       });
-      if (r.parsed.bootstrapCount) out.push(h('div', { class: 'tiny faint' }, `(${r.parsed.bootstrapCount} same-name function(s) Node ke bootstrap/internal code se bhi print hue the — hide kiye.)`));
+      if (r.parsed.bootstrapCount)
+        out.push(
+          h(
+            'div',
+            { class: 'tiny faint' },
+            L(`(${r.parsed.bootstrapCount} same-name function(s) from Node's bootstrap/internal code were printed too — hidden.)`, `(${r.parsed.bootstrapCount} same-name function(s) Node ke bootstrap/internal code se bhi print hue the — hide kiye.)`)
+          )
+        );
       mount(bcBody, ...out.filter(Boolean));
     }
 
@@ -827,7 +980,7 @@ export default {
     function renderTrace() {
       const r = st.real.trace;
       if (!r) {
-        mount(trBody, h('div', { class: 'faint small' }, 'Run ke baad `--trace-opt --trace-deopt` ka timeline yahan.'));
+        mount(trBody, h('div', { class: 'faint small' }, L('After Run, the `--trace-opt --trace-deopt` timeline appears here.', 'Run ke baad `--trace-opt --trace-deopt` ka timeline yahan.')));
         return;
       }
       const tl = r.parsed?.timeline || [];
@@ -869,7 +1022,7 @@ export default {
               e.reason ? h('div', { class: 'small' }, 'reason: ', h('b', null, e.reason), ' ', h('span', { class: 'faint' }, reasonHint(e.reason))) : null,
               e.ev === 'deopt' ? h('div', { class: 'tiny faint' }, `kind: ${e.kind}${e.from ? ` · from ${e.from}` : ''}${e.bytecodeOffset != null ? ` · bytecode offset @${e.bytecodeOffset}` : ''}${e.sourceLine ? ` · source line ${e.sourceLine}` : ''}`) : null,
               e.took ? h('div', { class: 'tiny faint' }, `took ${e.took.prepare} + ${e.took.execute} + ${e.took.finalize} ms (prepare/execute/finalize)`) : null,
-              e.ev === 'baseline-enqueue' ? h('div', { class: 'tiny faint' }, `estimated size ${e.size} · batch budget ${e.budget}/${e.budgetMax} (batch bharne pe compile hota hai)`) : null
+              e.ev === 'baseline-enqueue' ? h('div', { class: 'tiny faint' }, `estimated size ${e.size} · batch budget ${e.budget}/${e.budgetMax} ${L('(compiles when the batch is full)', '(batch bharne pe compile hota hai)')}`) : null
             )
           );
           row.addEventListener('click', () => {
@@ -892,7 +1045,7 @@ export default {
           list.append(row);
         }
       }
-      if (!tl.length) list.append(h('div', { class: 'faint small' }, 'Koi event nahi (program bahut chhota / functions hot nahi hue).'));
+      if (!tl.length) list.append(h('div', { class: 'faint small' }, L('No events (the program is too small / no function got hot).', 'Koi event nahi (program bahut chhota / functions hot nahi hue).')));
       mount(
         trBody,
         ...[
@@ -904,41 +1057,56 @@ export default {
             { class: 'row wrap gap-8 center tiny faint' },
             legend([['Sparkplug/compile', 'stack'], ['optimized', 'ok'], ['marked', 'warn'], ['deopt', 'err']]),
             h('span', { class: 'grow' }),
-            h('label', { class: 'field' }, showInt, `Node-internal functions (${evs.length - userEvs.length}) dikhao`),
+            h('label', { class: 'field' }, showInt, L(`Show Node-internal functions (${evs.length - userEvs.length})`, `Node-internal functions (${evs.length - userEvs.length}) dikhao`)),
             r.parsed.bootstrapEvents ? h('span', null, `· ${r.parsed.bootstrapEvents} bootstrap events hidden`) : null
           ),
           list,
-          r.parsed.timelineTruncated ? h('div', { class: 'tiny faint' }, 'Timeline lamba tha — pehle 3000 events.') : null,
+          r.parsed.timelineTruncated ? h('div', { class: 'tiny faint' }, L('The timeline was long — showing the first 3000 events.', 'Timeline lamba tha — pehle 3000 events.')) : null,
         ].filter(Boolean)
       );
     }
 
     function reasonHint(reason) {
-      if (/hot and stable/.test(reason)) return '— baar-baar chala + feedback stable';
-      if (/small function/.test(reason)) return '— chhota function, jaldi optimize';
-      if (/wrong map/.test(reason)) return '— object ka shape (Map) assumption se alag';
-      if (/not a Smi/.test(reason)) return '— Smi (small int) expect tha';
-      if (/Number or Oddball/.test(reason)) return '— number expect tha';
-      if (/Insufficient type feedback/.test(reason)) return '— ye path optimize ke waqt chala hi nahi tha';
+      if (/hot and stable/.test(reason)) return L('— ran many times + stable feedback', '— baar-baar chala + feedback stable');
+      if (/small function/.test(reason)) return L('— small function, optimized early', '— chhota function, jaldi optimize');
+      if (/wrong map/.test(reason)) return L("— the object's shape (Map) differs from the assumption", '— object ka shape (Map) assumption se alag');
+      if (/not a Smi/.test(reason)) return L('— expected a Smi (small int)', '— Smi (small int) expect tha');
+      if (/Number or Oddball/.test(reason)) return L('— expected a number', '— number expect tha');
+      if (/Insufficient type feedback/.test(reason)) return L('— this path never ran before optimization', '— ye path optimize ke waqt chala hi nahi tha');
       if (/manual/.test(reason)) return '— %OptimizeFunctionOnNextCall';
       return '';
     }
     function traceExplain(e) {
       switch (e.ev) {
         case 'mark':
-          return `V8 ne \`${e.fn || 'top-level'}\` ko **${e.target}** ke liye mark kiya (${e.reason || ''}). ${e.concurrency === 'Concurrent' ? 'Compile background thread pe hoga.' : ''}`;
+          return L(
+            `V8 marked \`${e.fn || 'top-level'}\` for **${e.target}** (${e.reason || ''}). ${e.concurrency === 'Concurrent' ? 'It will compile on a background thread.' : ''}`,
+            `V8 ne \`${e.fn || 'top-level'}\` ko **${e.target}** ke liye mark kiya (${e.reason || ''}). ${e.concurrency === 'Concurrent' ? 'Compile background thread pe hoga.' : ''}`
+          );
         case 'compile':
-          return `${e.target} compile shuru${e.osr ? ' — **OSR**: chalti hui loop ke beech optimized code pe switch' : ''}.`;
+          return L(
+            `${e.target} compile started${e.osr ? ' — **OSR**: switches to optimized code in the middle of a running loop' : ''}.`,
+            `${e.target} compile shuru${e.osr ? ' — **OSR**: chalti hui loop ke beech optimized code pe switch' : ''}.`
+          );
         case 'compiled':
-          return `${e.target} code ready. Ab se \`${e.fn || 'top-level'}\` optimized machine code chalayega (jab tak assumptions sahi hain).`;
+          return L(
+            `${e.target} code ready. From now on \`${e.fn || 'top-level'}\` runs optimized machine code (as long as the assumptions hold).`,
+            `${e.target} code ready. Ab se \`${e.fn || 'top-level'}\` optimized machine code chalayega (jab tak assumptions sahi hain).`
+          );
         case 'installed':
-          return 'Concurrent compile ka result function pe install hua.';
+          return L('The result of the concurrent compile was installed on the function.', 'Concurrent compile ka result function pe install hua.');
         case 'deopt':
-          return `**Deopt** (${e.kind}): reason **${e.reason}**. Optimized frame → interpreter frame; bytecode offset @${e.bytecodeOffset ?? '?'} se continue.${e.sourceLine ? ` Source line ${e.sourceLine} (click → highlight).` : ' (`deopt positions` flag on karo source line ke liye.)'}`;
+          return L(
+            `**Deopt** (${e.kind}): reason **${e.reason}**. Optimized frame → interpreter frame; execution continues at bytecode offset @${e.bytecodeOffset ?? '?'}.${e.sourceLine ? ` Source line ${e.sourceLine} (click → highlight).` : ' (Turn on the `deopt positions` flag to get the source line.)'}`,
+            `**Deopt** (${e.kind}): reason **${e.reason}**. Optimized frame → interpreter frame; bytecode offset @${e.bytecodeOffset ?? '?'} se continue.${e.sourceLine ? ` Source line ${e.sourceLine} (click → highlight).` : ' (`deopt positions` flag on karo source line ke liye.)'}`
+          );
         case 'baseline-enqueue':
-          return `Sparkplug batch mein \`${e.fn}\` add hua (estimated size ${e.size}). Batch budget ${e.budgetMax} bharne pe saare ek saath compile hote hain — chhote programs mein kabhi-kabhi batch kabhi compile hi nahi hota!`;
+          return L(
+            `\`${e.fn}\` was added to the Sparkplug batch (estimated size ${e.size}). When the batch budget of ${e.budgetMax} fills up, all of them compile together — in small programs the batch sometimes never compiles at all!`,
+            `Sparkplug batch mein \`${e.fn}\` add hua (estimated size ${e.size}). Batch budget ${e.budgetMax} bharne pe saare ek saath compile hote hain — chhote programs mein kabhi-kabhi batch kabhi compile hi nahi hota!`
+          );
         case 'baseline-batch':
-          return `Sparkplug ne batch compile kiya: ${(e.functions || []).join(', ')}.`;
+          return L(`Sparkplug compiled the batch: ${(e.functions || []).join(', ')}.`, `Sparkplug ne batch compile kiya: ${(e.functions || []).join(', ')}.`);
         default:
           return e.line || '';
       }
@@ -948,7 +1116,7 @@ export default {
     function renderNatives() {
       const r = st.real.natives;
       if (!r) {
-        mount(ntBody, h('div', { class: 'faint small' }, 'Run ke baad `%GetOptimizationStatus`, `%DebugPrint`, `%HaveSameMap` results yahan.'));
+        mount(ntBody, h('div', { class: 'faint small' }, L('After Run, the `%GetOptimizationStatus`, `%DebugPrint`, `%HaveSameMap` results appear here.', 'Run ke baad `%GetOptimizationStatus`, `%DebugPrint`, `%HaveSameMap` results yahan.')));
         return;
       }
       const P = r.parsed || {};
@@ -958,28 +1126,38 @@ export default {
           'div',
           { class: 'tiny muted' },
           rich(
-            `Tumhare code ke **baad** ek probe auto-add hua (\`--allow-natives-syntax\`): top-level functions ka \`%GetOptimizationStatus\`, top-level objects ka \`%DebugPrint\` / \`%HasFastProperties\` / elements kind, aur har pair ka \`%HaveSameMap\`.` +
-              (P.calibration ? ` Status bits: ${P.calibration.layoutVerified ? '✓ layout is V8 pe verify hua' : '⚠ ' + P.calibration.note}.` : '')
+            L(
+              `A probe was auto-added **after** your code (\`--allow-natives-syntax\`): \`%GetOptimizationStatus\` of the top-level functions, \`%DebugPrint\` / \`%HasFastProperties\` / elements kind of the top-level objects, and \`%HaveSameMap\` for every pair.`,
+              `Tumhare code ke **baad** ek probe auto-add hua (\`--allow-natives-syntax\`): top-level functions ka \`%GetOptimizationStatus\`, top-level objects ka \`%DebugPrint\` / \`%HasFastProperties\` / elements kind, aur har pair ka \`%HaveSameMap\`.`
+            ) + (P.calibration ? ` Status bits: ${P.calibration.layoutVerified ? L('✓ layout verified on this V8', '✓ layout is V8 pe verify hua') : '⚠ ' + tr(P.calibration.note)}.` : '')
           )
         )
       );
       // functions
-      const fp = panel({ title: '%GetOptimizationStatus (end of program)', kind: 'stack', help: 'Bit flags (src/runtime/runtime-test.cc). Hover chip → meaning. Program khatam hone ke baad ka status hai.' });
+      const fp = panel({
+        title: '%GetOptimizationStatus (end of program)',
+        kind: 'stack',
+        help: L('Bit flags (src/runtime/runtime-test.cc). Hover a chip → its meaning. This is the status after the program finished.', 'Bit flags (src/runtime/runtime-test.cc). Hover chip → meaning. Program khatam hone ke baad ka status hai.'),
+      });
       if (P.functions?.length) {
         for (const f of P.functions) {
           fp.body.append(
             h(
               'div',
               { class: 'bx-v8-status' },
-              h('div', { class: 'row center gap-8 wrap' }, h('code', null, `${f.name}`), h('span', { class: 'mono small' }, `= ${f.status}`), h('span', { class: 'mono tiny faint' }, `0b${(f.status >>> 0).toString(2)}`), badge(f.decoded.tier, /TurboFan|Maglev/.test(f.decoded.tier) ? 'ok' : /lazy/.test(f.decoded.tier) ? 'pending' : 'stack')),
-              h('div', { class: 'row wrap gap-4' }, ...f.decoded.bits.map((b) => h('span', { class: 'bx-v8-bit', title: b.info }, `bit ${b.bit}: ${b.name}`)))
+              h('div', { class: 'row center gap-8 wrap' }, h('code', null, `${f.name}`), h('span', { class: 'mono small' }, `= ${f.status}`), h('span', { class: 'mono tiny faint' }, `0b${(f.status >>> 0).toString(2)}`), badge(tierText(f.decoded.tier), /TurboFan|Maglev/.test(f.decoded.tier) ? 'ok' : /lazy/.test(f.decoded.tier) ? 'pending' : 'stack')),
+              h('div', { class: 'row wrap gap-4' }, ...f.decoded.bits.map((b) => h('span', { class: 'bx-v8-bit', title: tr(b.info) || null }, `bit ${b.bit}: ${b.name}`)))
             )
           );
         }
-      } else fp.body.append(h('div', { class: 'faint small' }, 'Koi top-level function nahi mila.'));
+      } else fp.body.append(h('div', { class: 'faint small' }, L('No top-level function found.', 'Koi top-level function nahi mila.')));
       out.push(fp.root);
       // objects + map groups
-      const op = panel({ title: 'Objects → real Maps (%DebugPrint)', kind: 'heap', help: 'Same Map address = same hidden class (ek hi process mein). `in-object` vs `properties[i]` = backing store. DictionaryProperties = slow mode.' });
+      const op = panel({
+        title: 'Objects → real Maps (%DebugPrint)',
+        kind: 'heap',
+        help: L('Same Map address = same hidden class (within one process). `in-object` vs `properties[i]` = backing store. DictionaryProperties = slow mode.', 'Same Map address = same hidden class (ek hi process mein). `in-object` vs `properties[i]` = backing store. DictionaryProperties = slow mode.'),
+      });
       if (P.objects?.length) {
         const groups = P.mapGroups || [];
         if (groups.length) {
@@ -1022,7 +1200,7 @@ export default {
             })
           )
         );
-        op.body.append(h('div', { class: 'bx-v8-bcwrap' }, tbl), h('div', { class: 'tiny faint' }, 'Row click → poora parsed DebugPrint neeche.'));
+        op.body.append(h('div', { class: 'bx-v8-bcwrap' }, tbl), h('div', { class: 'tiny faint' }, L('Click a row → the full parsed DebugPrint appears below.', 'Row click → poora parsed DebugPrint neeche.')));
         const same = P.sameMap || [];
         if (same.length) {
           op.body.append(
@@ -1034,12 +1212,12 @@ export default {
             )
           );
         }
-      } else op.body.append(h('div', { class: 'faint small' }, 'Koi top-level object variable nahi mila (const/let/var = object/array).'));
+      } else op.body.append(h('div', { class: 'faint small' }, L('No top-level object variable found (const/let/var = object/array).', 'Koi top-level object variable nahi mila (const/let/var = object/array).')));
       out.push(op.root);
       const dbg = h('div', { class: 'bx-v8-debug' });
       out.push(dbg);
       if (P.userDebugPrints?.length) {
-        const up = panel({ title: `Tumhare apne %DebugPrint (${P.userDebugPrints.length})`, kind: 'heap' });
+        const up = panel({ title: L(`Your own %DebugPrint calls (${P.userDebugPrints.length})`, `Tumhare apne %DebugPrint (${P.userDebugPrints.length})`), kind: 'heap' });
         for (const d of P.userDebugPrints.slice(0, 20)) up.body.append(h('details', { class: 'bx-v8-sub' }, h('summary', null, `${d.instanceType || d.kind} · map ${short(d.mapAddress)} ${d.elementsKind ? '· ' + d.elementsKind : ''}`), h('pre', { class: 'bx-v8-pre' }, d.raw)));
         out.push(up.root);
       }
@@ -1054,7 +1232,7 @@ export default {
       function showRawDebug(o) {
         const d = o.debug;
         if (!d) {
-          mount(dbg, h('div', { class: 'faint small' }, `${o.name}: DebugPrint nahi liya (bada array).`));
+          mount(dbg, h('div', { class: 'faint small' }, L(`${o.name}: no DebugPrint taken (large array).`, `${o.name}: DebugPrint nahi liya (bada array).`)));
           return;
         }
         const m = d.map || {};
@@ -1083,6 +1261,11 @@ export default {
       }
     }
 
+    /** decodeOptStatus().tier is an English label from the server; one of them has a Hinglish wording. */
+    function tierText(t) {
+      return /^no active tier bit/.test(t) ? L(t, 'no active tier bit (e.g. deopt ke turant baad)') : t;
+    }
+
     function short(addr) {
       if (!addr) return '—';
       return addr.length > 10 ? `0x…${addr.slice(-6)}` : addr;
@@ -1097,14 +1280,23 @@ export default {
               { class: 'bx-v8-sub', open: false },
               h('summary', null, `${title} — exit ${r.exitCode ?? '—'}${r.timedOut ? ' · TIMEOUT' : ''}${r.truncated ? ' · capped' : ''}`),
               runInfoLine(r),
-              h('div', { class: 'tiny faint' }, 'stdout (lab markers hata ke):'),
+              h('div', { class: 'tiny faint' }, L('stdout (lab markers removed):', 'stdout (lab markers hata ke):')),
               h('pre', { class: 'bx-v8-pre' }, (r.raw || '').slice(0, 200000) || '(empty)'),
               r.stderr ? [h('div', { class: 'tiny faint' }, 'stderr:'), h('pre', { class: 'bx-v8-pre bx-v8-pre--err' }, r.stderr.slice(0, 50000))] : null
             )
           : null;
       mount(
         rawBody,
-        h('div', { class: 'tiny muted' }, rich('Parsing fail ho ya kuch ajeeb lage — yahan **bilkul raw** V8 output hai. Temp folder path `{lab}` se replace kiya gaya hai.')),
+        h(
+          'div',
+          { class: 'tiny muted' },
+          rich(
+            L(
+              'If parsing fails or something looks odd — here is the **completely raw** V8 output. The temp folder path is replaced with `{lab}`.',
+              'Parsing fail ho ya kuch ajeeb lage — yahan **bilkul raw** V8 output hai. Temp folder path `{lab}` se replace kiya gaya hai.'
+            )
+          )
+        ),
         ...[sec('--print-bytecode', st.real.bytecode), sec('--trace-opt --trace-deopt', st.real.trace), sec('--allow-natives-syntax probe', st.real.natives)].filter(Boolean)
       );
     }
@@ -1117,7 +1309,7 @@ export default {
 
     function drawStep(s, i) {
       if (!s) return;
-      setExplain({ title: `${s.title}`, text: s.text, kind: s.kind, icon: s.icon });
+      setExplain({ title: s.title, text: s.text, kind: s.kind, icon: s.icon }); // bi() values, resolved in applyExplain / rich()
       if (st.activeTab === 'model') {
         clearMarks();
         editor.setActiveLine(s.line);
@@ -1165,7 +1357,7 @@ export default {
     function drawTiers(s) {
       const fns = s.functions.filter((f) => !f.top);
       if (!fns.length) {
-        mount(tierPanel.body, h('div', { class: 'faint small' }, 'Koi function nahi.'));
+        mount(tierPanel.body, h('div', { class: 'faint small' }, L('No functions.', 'Koi function nahi.')));
         return;
       }
       const rows = fns.map((f) => {
@@ -1190,7 +1382,7 @@ export default {
         const row = h(
           'div',
           { class: `bx-v8-tier${isSel('fn', f.id) || s.focus?.fn === f.id ? ' is-focus' : ''}`, tabindex: '0' },
-          h('div', { class: 'row center gap-8' }, h('code', { class: 'bx-v8-tier__name' }, f.name), h('span', { class: 'tiny faint' }, f.compiled ? `${f.calls} call${f.calls === 1 ? '' : 's'}${f.pife ? ' · eager compiled (PIFE)' : ''}` : 'lazy — sirf pre-parsed'), f.deopts.length ? badge(`⚠ ${f.deopts.length} deopt`, 'err') : null, h('span', { class: 'grow' }), f.feedback ? badge('feedback ✓', 'ok') : null),
+          h('div', { class: 'row center gap-8' }, h('code', { class: 'bx-v8-tier__name' }, f.name), h('span', { class: 'tiny faint' }, f.compiled ? `${f.calls} call${f.calls === 1 ? '' : 's'}${f.pife ? ' · eager compiled (PIFE)' : ''}` : L('lazy — only pre-parsed', 'lazy — sirf pre-parsed')), f.deopts.length ? badge(`⚠ ${f.deopts.length} deopt`, 'err') : null, h('span', { class: 'grow' }), f.feedback ? badge('feedback ✓', 'ok') : null),
           f.compiled ? ladder : null,
           next ? h('div', { class: 'bx-v8-progress', title: `${next.val}/${next.at} → ${next.label}` }, h('div', { class: 'bx-v8-progress__bar', style: { width: `${pct}%` } }), h('span', { class: 'bx-v8-progress__txt' }, `→ ${next.label}: ${next.val}/${next.at}`)) : null
         );
@@ -1204,7 +1396,7 @@ export default {
     function drawMaps(s) {
       const maps = s.maps.filter((m) => !m.hidden && !m.isArray);
       if (!maps.length) {
-        mount(mapsPanel.body, h('div', { class: 'faint small' }, 'Abhi koi object Map nahi bana.'));
+        mount(mapsPanel.body, h('div', { class: 'faint small' }, L('No object Map has been created yet.', 'Abhi koi object Map nahi bana.')));
         return;
       }
       // flatten tree: roots → children (transitions) → dictionary maps attached to their source
@@ -1259,7 +1451,7 @@ export default {
       const arrays = s.objects.filter((o) => o.elementsKind);
       const anyArrayMap = s.maps.some((m) => m.isArray && m.count > 0);
       if (!arrays.length && !anyArrayMap) {
-        mount(ekPanel.body, h('div', { class: 'faint small' }, 'Abhi koi array nahi.'));
+        mount(ekPanel.body, h('div', { class: 'faint small' }, L('No arrays yet.', 'Abhi koi array nahi.')));
         return;
       }
       const grid = h('div', { class: 'bx-v8-ek' });
@@ -1278,14 +1470,14 @@ export default {
           if (ci < 2) grid.append(h('div', { class: 'bx-v8-ek__arrow', style: { gridRow: ri + 1, gridColumn: ci * 2 + 2 } }, '→'));
         })
       );
-      mount(ekPanel.body, grid, h('div', { class: 'tiny faint', style: 'margin-top:4px' }, '↓ PACKED → HOLEY bhi one-way. Array Maps elements kind ke hisaab se shared hote hain.'));
+      mount(ekPanel.body, grid, h('div', { class: 'tiny faint', style: 'margin-top:4px' }, L('↓ PACKED → HOLEY is one-way too. Array Maps are shared per elements kind.', '↓ PACKED → HOLEY bhi one-way. Array Maps elements kind ke hisaab se shared hote hain.')));
     }
 
     const icLists = new Map(); // fn id → persistent list element (so renderKeyed only animates changes)
     function drawICs(s) {
       const groups = s.functions.filter((f) => f.sites.length);
       if (!groups.length) {
-        mount(icPanel.body, h('div', { class: 'faint small' }, 'Abhi koi IC site record nahi hui (functions lazy / feedback vector nahi).'));
+        mount(icPanel.body, h('div', { class: 'faint small' }, L('No IC site recorded yet (functions are lazy / no feedback vector).', 'Abhi koi IC site record nahi hui (functions lazy / feedback vector nahi).')));
         return;
       }
       const out = [];
@@ -1297,7 +1489,21 @@ export default {
           const det = h(
             'details',
             { class: 'bx-v8-icnofb' },
-            h('summary', null, h('code', null, f.name), ' ', badge('no feedback vector yet', 'pending'), h('span', { class: 'tiny faint' }, ` ${sites.length} site(s) chale, par feedback record nahi hua (lazy feedback allocation: ~${T.FEEDBACK} calls / loop iterations ke baad)`)),
+            h(
+              'summary',
+              null,
+              h('code', null, f.name),
+              ' ',
+              badge('no feedback vector yet', 'pending'),
+              h(
+                'span',
+                { class: 'tiny faint' },
+                L(
+                  ` ${sites.length} site(s) ran, but no feedback was recorded (lazy feedback allocation: after ~${T.FEEDBACK} calls / loop iterations)`,
+                  ` ${sites.length} site(s) chale, par feedback record nahi hua (lazy feedback allocation: ~${T.FEEDBACK} calls / loop iterations ke baad)`
+                )
+              )
+            ),
             h('div', { class: 'row wrap gap-4', style: 'margin:4px 0 0 18px' }, ...sites.map((x) => h('code', { class: 'tiny', title: `L${x.line}` }, x.label)))
           );
           out.push(det);
@@ -1324,7 +1530,7 @@ export default {
               h('span', { class: 'tiny faint' }, `L${x.line}`),
               h('span', { class: 'grow' }),
               isMap && x.maps.length ? h('span', { class: 'bx-v8-ic__maps' }, ...x.maps.slice(0, 5).map((id) => h('span', { class: 'bx-v8-maptag' }, mapName(s, id))), x.maps.length > 5 ? '…' : null) : null,
-              chip(stateLabel, kind, { title: noFb ? `${x.noFeedback} execution(s) — feedback vector tab tak bana hi nahi tha` : isMap ? 'IC state' : 'BinaryOperation/Compare feedback' })
+              chip(stateLabel, kind, { title: noFb ? L(`${x.noFeedback} execution(s) — the feedback vector did not exist yet`, `${x.noFeedback} execution(s) — feedback vector tab tak bana hi nahi tha`) : isMap ? 'IC state' : 'BinaryOperation/Compare feedback' })
             );
             row.addEventListener('click', () => {
               select2({ type: 'site', id: x.key });
@@ -1342,7 +1548,7 @@ export default {
       const sel = st.selection || (s.focus?.site ? { type: 'site', id: s.focus.site } : s.focus?.map != null ? { type: 'map', id: s.focus.map } : s.focus?.fn != null ? { type: 'fn', id: s.focus.fn } : null);
       const body = [];
       if (st.selection) body.push(h('div', { class: 'row center gap-8 tiny faint' }, 'pinned selection', button('× unpin', () => select2(null), { small: true })));
-      if (!sel) body.push(h('div', { class: 'faint small' }, 'Map / IC / function pe click karo.'));
+      if (!sel) body.push(h('div', { class: 'faint small' }, L('Click a Map / IC / function.', 'Map / IC / function pe click karo.')));
       else if (sel.type === 'map') {
         const m = mapById(s, sel.id);
         if (m) {
@@ -1358,11 +1564,20 @@ export default {
               ['objects on this Map', `${m.count}${names.length ? ` (${names.join(', ')})` : ''}`],
             ]),
             m.dict
-              ? h('div', { class: 'small muted', style: 'margin-top:6px' }, rich('Dictionary map: properties object ke **NameDictionary** hash table mein. Map ab offsets describe nahi karta.'))
+              ? h('div', { class: 'small muted', style: 'margin-top:6px' }, rich(L("Dictionary map: the properties live in the object's **NameDictionary** hash table. The Map no longer describes offsets.", 'Dictionary map: properties object ke **NameDictionary** hash table mein. Map ab offsets describe nahi karta.')))
               : m.props.length
                 ? h('table', { class: 'data-table', style: 'margin-top:6px' }, h('thead', null, h('tr', null, h('th', null, 'property'), h('th', null, 'field'), h('th', null, 'location'))), h('tbody', null, m.props.map((pp) => h('tr', null, h('td', null, h('code', null, pp.name)), h('td', null, String(pp.field)), h('td', null, pp.location === 'in-object' ? badge('in-object', 'ok') : badge(pp.location, 'warn'))))))
-                : h('div', { class: 'small faint' }, 'Koi named property nahi (root map).'),
-            h('div', { class: 'tiny faint', style: 'margin-top:6px' }, rich('Real cross-check: Real → Shapes tab mein `%DebugPrint` ka `back pointer`, `inobject properties`, `location: in-object / properties[i]`.'))
+                : h('div', { class: 'small faint' }, L('No named properties (root map).', 'Koi named property nahi (root map).')),
+            h(
+              'div',
+              { class: 'tiny faint', style: 'margin-top:6px' },
+              rich(
+                L(
+                  "Real cross-check: in Real → Shapes, look at `%DebugPrint`'s `back pointer`, `inobject properties`, `location: in-object / properties[i]`.",
+                  'Real cross-check: Real → Shapes tab mein `%DebugPrint` ka `back pointer`, `inobject properties`, `location: in-object / properties[i]`.'
+                )
+              )
+            )
           );
         }
       } else if (sel.type === 'site') {
@@ -1374,13 +1589,13 @@ export default {
             kvTable([
               ['function / line', `${s.functions.find((f) => f.sites.includes(x))?.name ?? '?'} · L${x.line}`],
               [isMap ? 'IC state' : 'type feedback', isMap ? x.state : x.hint],
-              ['executions', `${x.count}${x.noFeedback ? ` (${x.noFeedback} before feedback vector — record nahi hue)` : ''}`],
+              ['executions', `${x.count}${x.noFeedback ? L(` (${x.noFeedback} before the feedback vector — not recorded)`, ` (${x.noFeedback} before feedback vector — record nahi hue)`) : ''}`],
               ...(x.targets ? [['call targets', x.targets.join(', ') || '—']] : []),
               ...(x.oob ? [['out-of-bounds seen', 'yes']] : []),
             ])
           );
           if (isMap && x.maps.length) {
-            body.push(h('div', { class: 'small', style: 'margin-top:6px' }, 'Shapes (Maps) jo is site ne dekhe:'));
+            body.push(h('div', { class: 'small', style: 'margin-top:6px' }, L('Shapes (Maps) seen by this site:', 'Shapes (Maps) jo is site ne dekhe:')));
             body.push(
               h(
                 'div',
@@ -1392,7 +1607,20 @@ export default {
               )
             );
           }
-          body.push(h('div', { class: 'tiny faint', style: 'margin-top:6px' }, rich(isMap ? 'Real bytecode mein ye site ek `GetNamedProperty`/`GetKeyedProperty`/`Set…` instruction hai jiska last operand `[n]` = feedback slot.' : 'Real bytecode mein `Add r0, [3]` jaisa — `[3]` = is operator ka feedback slot.')));
+          body.push(
+            h(
+              'div',
+              { class: 'tiny faint', style: 'margin-top:6px' },
+              rich(
+                isMap
+                  ? L(
+                      'In the real bytecode this site is a `GetNamedProperty`/`GetKeyedProperty`/`Set…` instruction whose last operand `[n]` = the feedback slot.',
+                      'Real bytecode mein ye site ek `GetNamedProperty`/`GetKeyedProperty`/`Set…` instruction hai jiska last operand `[n]` = feedback slot.'
+                    )
+                  : L("In the real bytecode it looks like `Add r0, [3]` — `[3]` = this operator's feedback slot.", 'Real bytecode mein `Add r0, [3]` jaisa — `[3]` = is operator ka feedback slot.')
+              )
+            )
+          );
         }
       } else if (sel.type === 'fn') {
         const f = s.functions.find((x) => x.id === sel.id);
@@ -1425,7 +1653,7 @@ export default {
         row.addEventListener('click', () => player.goto(e.step));
         list.append(row);
       }
-      if (!recent.length) list.append(h('div', { class: 'faint small' }, 'Abhi koi event nahi.'));
+      if (!recent.length) list.append(h('div', { class: 'faint small' }, L('No events yet.', 'Abhi koi event nahi.')));
       mount(evPanel.body, list);
       list.scrollTop = list.scrollHeight;
       const nDe = evs.filter((e) => e.ev === 'deopt').length;
@@ -1439,13 +1667,43 @@ export default {
     renderFlags();
     renderReal();
     drawEmptyModel();
-    run();
+    if (R) {
+      // language switch: same code (or the same preset in the new language) → reuse the cached REAL results
+      const prR = PRESETS.find((x) => x.id === st.presetId);
+      const c = R.real;
+      const codeNow = editor.getValue();
+      const reusable = c && (c.code === codeNow || (R.pristine && isPresetCode(prR, c.code) && isPresetCode(prR, codeNow)));
+      run({ step: R.step ?? 0, selection: R.selection ?? null, cachedReal: reusable ? c : null });
+    } else run();
 
     return {
       unmount() {
         abort?.abort();
         player.destroy();
         for (const c of cleanups) c();
+      },
+      /** JSON-able state kept across a language switch (see docs/ARCHITECTURE.md → "Language switch"). */
+      getState() {
+        const pr = PRESETS.find((x) => x.id === st.presetId);
+        const code = editor.getValue();
+        const pristine = isPresetCode(pr, code);
+        const r = st.real;
+        const haveReal = !r.loading && !r.error && (r.bytecode || r.trace || r.natives);
+        return {
+          v8: 1,
+          presetId: st.presetId,
+          pristine, // unmodified preset → reload it in the new language
+          code: pristine ? null : code,
+          tab: st.activeTab,
+          realTab: realTabs.current,
+          realFn: st.realFn,
+          maglev: st.modelOpts.maglev,
+          showInternal: st.showInternal,
+          selection: st.selection,
+          step: player.index,
+          breakpoints: [...editor.breakpoints],
+          real: haveReal ? { code: st.code, bytecode: r.bytecode, trace: r.trace, natives: r.natives, info: r.info } : r.info ? { info: r.info } : null,
+        };
       },
       getContext() {
         const lines = [];
@@ -1460,10 +1718,10 @@ export default {
         const s = player.step;
         if (st.model) {
           lines.push('');
-          lines.push(`Explained model (SIMPLIFIED, Maglev ${st.modelOpts.maglev ? 'on' : 'off'}): step ${player.index + 1}/${player.length}${st.model.error ? ` · model error: ${st.model.error.message}` : ''}`);
+          lines.push(`Explained model (SIMPLIFIED, Maglev ${st.modelOpts.maglev ? 'on' : 'off'}): step ${player.index + 1}/${player.length}${st.model.error ? ` · model error: ${tr(st.model.error.message)}` : ''}`);
           if (s) {
-            lines.push(`Current step (line ${s.line}): ${s.title}`);
-            lines.push(`  ${String(s.text).replace(/\*\*|`/g, '').replace(/\n/g, '\n  ')}`);
+            lines.push(`Current step (line ${s.line}): ${tr(s.title)}`);
+            lines.push(`  ${String(tr(s.text)).replace(/\*\*|`/g, '').replace(/\n/g, '\n  ')}`);
             for (const f of s.functions.filter((x) => !x.top)) lines.push(`  fn ${f.name}: ${f.calls} calls, tier ${f.tier}${f.deopts.length ? `, deopts: ${f.deopts.map((d) => d.reason).join(', ')}` : ''}`);
             for (const f of s.functions) for (const x of f.sites.filter((y) => y.kind !== 'call')) lines.push(`  site ${f.name}:L${x.line} ${x.label} → ${x.state ?? x.hint}${x.maps.length ? ` [${x.maps.map((id) => mapName(s, id)).join(', ')}]` : ''}`);
             for (const m of s.maps.filter((x) => !x.hidden && !x.isArray)) lines.push(`  map M${m.id}${m.dict ? ' (dictionary)' : ''}: {${m.props.map((pp) => `${pp.name}@${pp.location}`).join(', ')}} parent ${m.parent != null ? 'M' + m.parent : '-'}${objsOnMap(s, m.id).length ? ` objects: ${objsOnMap(s, m.id).join(', ')}` : ''}`);

@@ -5,7 +5,7 @@
 // handler inside a real http.Server). Both record lifecycle events; we merge them on the shared
 // monotonic clock and return a clean, sorted timeline.
 import path from 'node:path';
-import { runNode, checkSyntax, clientSignal, route, v, CAPTURE, EXPERIMENTS, LabError } from './runner.js';
+import { runNode, checkSyntax, clientSignal, route, v, CAPTURE, EXPERIMENTS, LabError, msg } from './runner.js';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 const TOKEN_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
@@ -18,18 +18,19 @@ export function parseParams(body = {}) {
   const handler = v.str(body.handler, 'handler', { max: 30000, allowEmpty: false });
   const method = v.oneOf(body.method ?? 'GET', 'method', METHODS);
   const p = v.str(body.path ?? '/', 'path', { max: 200 });
-  if (!PATH_RE.test(p)) throw new LabError(400, 'path "/" se shuru hona chahiye, bina spaces / control characters ke');
+  if (!PATH_RE.test(p)) throw new LabError(400, msg('path must start with "/" and contain no spaces / control characters', 'path "/" se shuru hona chahiye, bina spaces / control characters ke'));
   const headers = [];
   const rawHeaders = body.headers ?? [];
-  if (!Array.isArray(rawHeaders)) throw new LabError(400, 'headers must be an array of [name, value]');
-  if (rawHeaders.length > 10) throw new LabError(400, 'Max 10 custom headers');
+  if (!Array.isArray(rawHeaders)) throw new LabError(400, msg('headers must be an array of [name, value]', 'headers [name, value] ka array hona chahiye'));
+  if (rawHeaders.length > 10) throw new LabError(400, msg('At most 10 custom headers', 'Max 10 custom headers'));
   for (const h of rawHeaders) {
-    if (!Array.isArray(h) || h.length !== 2 || typeof h[0] !== 'string' || typeof h[1] !== 'string') throw new LabError(400, 'header must be [name, value] strings');
+    if (!Array.isArray(h) || h.length !== 2 || typeof h[0] !== 'string' || typeof h[1] !== 'string') throw new LabError(400, msg('each header must be [name, value] strings', 'har header [name, value] strings hona chahiye'));
     const [name, value] = [h[0].trim(), h[1]];
     if (!name) continue;
-    if (!TOKEN_RE.test(name)) throw new LabError(400, `Invalid header name: ${name.slice(0, 40)}`);
-    if (!VALUE_RE.test(value)) throw new LabError(400, `Invalid value for header ${name} (no newlines, max 256 chars)`);
-    if (RESERVED.has(name.toLowerCase())) throw new LabError(400, `Header "${name}" Node khud manage karta hai (ya lab use karta hai) — isko set mat karo`);
+    if (!TOKEN_RE.test(name)) throw new LabError(400, msg(`Invalid header name: ${name.slice(0, 40)}`, `Header ka naam galat hai: ${name.slice(0, 40)}`));
+    if (!VALUE_RE.test(value)) throw new LabError(400, msg(`Invalid value for header ${name} (no newlines, max 256 characters)`, `Header ${name} ki value galat hai (newline nahi, max 256 characters)`));
+    if (RESERVED.has(name.toLowerCase()))
+      throw new LabError(400, msg(`Header "${name}" is managed by Node itself (or used by the lab) — don't set it`, `Header "${name}" Node khud manage karta hai (ya lab use karta hai) — isko set mat karo`));
     headers.push([name, value]);
   }
   const bodySize = v.int(body.bodySize, 'bodySize', { min: 0, max: 1024 * 1024, def: 0 });
@@ -40,7 +41,8 @@ export function parseParams(body = {}) {
   const maxSockets = v.int(body.maxSockets, 'maxSockets', { min: 0, max: 10, def: 0 }); // 0 = Infinity
   const mode = v.oneOf(body.mode ?? 'sequential', 'mode', ['sequential', 'concurrent']);
   const delay = v.int(body.delay, 'delay', { min: 0, max: 3000, def: 0 });
-  if (requests * delay > 15000) throw new LabError(400, `requests × delay = ${requests * delay} ms — bahut lamba. Max 15000 ms rakho.`);
+  if (requests * delay > 15000)
+    throw new LabError(400, msg(`requests × delay = ${requests * delay} ms — too long. Keep it at 15000 ms or less.`, `requests × delay = ${requests * delay} ms — bahut lamba. Max 15000 ms rakho.`));
   if (bodySize > 0 && (method === 'GET' || method === 'HEAD')) {
     // allowed by HTTP, but confusing — keep it explicit
   }

@@ -3,7 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
-import { runHttpExperiment, parseParams } from '../../server/node-lab/http-lab.js';
+import httpRoutes, { runHttpExperiment, parseParams } from '../../server/node-lab/http-lab.js';
+import { errorText } from '../../server/node-lab/runner.js';
+import { buildSteps } from '../../public/modules/node/engine/http-model.js';
+import { PRESETS } from '../../public/modules/node/http.js';
+import { T, withLang } from '../../public/shared/i18n.js';
 
 const SIMPLE = `module.exports = (req, res) => {
   console.log('got', req.method, req.url);
@@ -144,4 +148,83 @@ test('no temp dirs left behind', () => {
   const left = fs.readdirSync(os.tmpdir()).filter((d) => d.startsWith('rtlab-node-'));
   // other suites may run concurrently; only assert our runs cleaned up eventually
   assert.ok(left.length < 5, `leftover: ${left.join(',')}`);
+});
+
+/* ------------------------------------------------------------------ language (English default, Hinglish via 'hi') */
+
+const HINGLISH = /\b(hai|hain|karo|nahi|mein|kyunki|abhi|yahan|wala|raha|gaya|dekho|pehle|toh|aur|kya|jab|sirf|bhi|lekin|isliye|hota|kuch|tumhara|hua|kiya|chahiye|bahut|baad|saath)\b/i;
+
+test('language: validation errors are English by default, Hinglish via err.hi / errorText(err, "hi")', () => {
+  let err;
+  try {
+    parseParams({ handler: 'x', path: 'no-slash' });
+  } catch (e) {
+    err = e;
+  }
+  assert.equal(err.status, 400);
+  assert.match(err.message, /must start with "\/"/);
+  assert.doesNotMatch(err.message, HINGLISH);
+  assert.match(err.hi, /shuru hona chahiye/);
+  assert.equal(errorText(err), err.message);
+  assert.equal(errorText(err, 'hi'), err.hi);
+  for (const bad of [{ headers: [['Host', 'x']] }, { requests: 10, delay: 3000 }]) {
+    try {
+      parseParams({ handler: 'x', ...bad });
+      assert.fail('should throw');
+    } catch (e) {
+      assert.doesNotMatch(e.message, HINGLISH, e.message);
+      assert.ok(e.hi && e.hi !== e.message, 'has a Hinglish version');
+    }
+  }
+});
+
+test('language: the route answers in the caller language (ctx.lang)', async () => {
+  const r = httpRoutes.find((x) => x.path === '/api/node/http/run');
+  const call = async (lang) => {
+    let out;
+    const ctx = { body: { handler: 'x', path: 'bad' }, lang, res: { headersSent: false, destroyed: false, on() {} }, json: (obj, status) => (out = { obj, status }) };
+    await r.handler(ctx);
+    return out;
+  };
+  const en = await call('en');
+  const hi = await call('hi');
+  assert.equal(en.status, 400);
+  assert.match(en.obj.error, /must start with/);
+  assert.match(hi.obj.error, /se shuru hona chahiye/);
+});
+
+test('language: step explanations are English by default and Hinglish with withLang("hi")', async () => {
+  const r = await runHttpExperiment({ handler: SIMPLE, method: 'GET', path: '/x', requests: 2, keepAlive: true });
+  const steps = buildSteps(r, SIMPLE);
+  assert.ok(steps.length > 20);
+  let bilingual = 0;
+  for (const st of steps) {
+    const en = T(st.expl);
+    assert.doesNotMatch(en, HINGLISH, `${st.k}: ${en}`);
+    assert.doesNotMatch(String(T(st.title)), HINGLISH, `${st.k} title`);
+    if (st.expl && st.expl.en) {
+      bilingual++;
+      const hi = withLang('hi', () => T(st.expl));
+      assert.equal(hi, st.expl.hi);
+      assert.notEqual(hi, en, `${st.k} has a different Hinglish text`);
+    }
+  }
+  assert.equal(bilingual, steps.filter((s) => s.expl).length, 'every non-empty explanation is bilingual');
+  const listen = steps.find((s) => s.k === 'listen');
+  assert.match(T(listen.expl), /The server process called/);
+  assert.match(withLang('hi', () => T(listen.expl)), /Server process ne/);
+});
+
+test('language: preset code — only comments differ, same line count in both languages', () => {
+  for (const p of PRESETS) {
+    if (typeof p.code === 'string') continue;
+    const en = p.code.en.split('\n');
+    const hi = p.code.hi.split('\n');
+    assert.equal(en.length, hi.length, `${p.id}: line count`);
+    en.forEach((l, i) => {
+      if (l !== hi[i]) assert.match(l, /\/\//, `${p.id} line ${i + 1}: only comment lines may differ`);
+    });
+    assert.doesNotMatch(p.code.en.replace(/'[^']*'/g, ''), HINGLISH, p.id);
+    assert.doesNotMatch(T(p.note), HINGLISH, `${p.id} note`);
+  }
 });

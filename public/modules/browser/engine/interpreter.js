@@ -12,6 +12,7 @@
 import { JSObject, JSArray, JSFunction, JSPromise, JSThrow, Abort, GenReturn, SHORT_CIRCUIT, PrivateName, Realm, isObject, isCallable, typeOf, toIndex, isAccessor } from './values.js';
 import { installBuiltins } from './builtins.js';
 import { preview } from './format.js';
+import { B, L, T, bi } from './lang.js';
 
 let ENV_VER = 0;
 /** global monotonic counter of environment mutations (used to memoize snapshots) */
@@ -183,9 +184,9 @@ export class Interpreter {
 
   // ------------------------------------------------------------------ helpers
   tick() {
-    if (++this.ops > this.maxOps) throw new Abort('ops', 'Bahut zyada operations (infinite loop?) — simulation roka gaya.');
+    if (++this.ops > this.maxOps) throw new Abort('ops', bi('Too many operations (infinite loop?) — simulation stopped.', 'Bahut zyada operations (infinite loop?) — simulation roka gaya.'));
     if ((this.ops & 2047) === 0 && Date.now() - this.t0 > this.maxMs)
-      throw new Abort('time', 'Simulation bahut der se chal raha tha (infinite loop?) — roka gaya taaki tab freeze na ho.');
+      throw new Abort('time', bi('The simulation ran for too long (infinite loop?) — stopped so the tab does not freeze.', 'Simulation bahut der se chal raha tha (infinite loop?) — roka gaya taaki tab freeze na ho.'));
   }
 
   note(title, text, kind = 'stack', extra) {
@@ -240,7 +241,7 @@ export class Interpreter {
   /** throw a JS error created by the engine (with a step so the learner sees where it happened) */
   throwError(type, message, node) {
     const err = this.makeError(type, message);
-    if (node) this.note(`⚠️ ${type} thrown`, `**${type}: ${message}**\nAb exception call stack mein upar ki taraf propagate hoga jab tak koi \`catch\` na mile.`, 'err');
+    if (node) this.note(`⚠️ ${type} thrown`, B(() => L(`**${type}: ${message}**\nThe exception now travels up the call stack until some \`catch\` handles it.`, `**${type}: ${message}**\nAb exception call stack mein upar ki taraf propagate hoga jab tak koi \`catch\` na mile.`)), 'err');
     throw new JSThrow(err);
   }
 
@@ -421,7 +422,10 @@ export class Interpreter {
       if (isObject(obj) && !obj.extensible && !obj.getOwn(key)) this.throwError('TypeError', `Cannot add property ${k}, object is not extensible`, node);
       this.throwError('TypeError', `Cannot assign to read only property '${k}' of object '${this.pv(obj, 0)}'`, node);
     }
-    if (!ok && isObject(obj)) this.note('Assignment ignore hua', `\`${typeof key === 'symbol' ? key.toString() : key}\` read-only / frozen hai — sloppy mode mein assignment chup-chaap ignore ho jata hai (strict mode mein TypeError aata).`, 'warn');
+    if (!ok && isObject(obj)) {
+      const k = typeof key === 'symbol' ? key.toString() : key;
+      this.note(bi('Assignment ignored', 'Assignment ignore hua'), B(() => L(`\`${k}\` is read-only / frozen — in sloppy mode the assignment is silently ignored (strict mode would throw a TypeError).`, `\`${k}\` read-only / frozen hai — sloppy mode mein assignment chup-chaap ignore ho jata hai (strict mode mein TypeError aata).`)), 'warn');
+    }
     return value;
   }
 
@@ -633,7 +637,7 @@ export class Interpreter {
       this.globalObj.defineOwn(name, { value, writable: true, enumerable: true, configurable: true });
       this.globalEnv.implicitNames.add(name);
       this.globalEnv.touch();
-      this.note('Implicit global bana!', `\`${name}\` kahin declare nahi tha, isliye sloppy mode mein ye **global object (window)** pe property ban gaya. Strict mode mein ye ReferenceError hota.`, 'warn');
+      this.note(bi('Implicit global created!', 'Implicit global bana!'), B(() => L(`\`${name}\` was never declared, so in sloppy mode it became a property of the **global object (window)**. Strict mode would throw a ReferenceError.`, `\`${name}\` kahin declare nahi tha, isliye sloppy mode mein ye **global object (window)** pe property ban gaya. Strict mode mein ye ReferenceError hota.`)), 'warn');
       return;
     }
     if (r.b) {
@@ -711,11 +715,12 @@ export class Interpreter {
     }
     ge.touch();
     this.record('create', null, {
-      title: 'Global Execution Context bana (creation phase)',
-      text:
-        'Script chalne se **pehle** engine poore code ko scan karta hai (**creation phase / hoisting**):\n' +
-        (hoisted.length ? hoisted.map((x) => '• ' + x).join('\n') : '• koi declaration nahi') +
-        `\n\`this\` = window (global object).${strict ? ' **"use strict"** mode on hai.' : ''} Ab **execution phase** line-by-line shuru hoga.`,
+      title: bi('Global Execution Context created (creation phase)', 'Global Execution Context bana (creation phase)'),
+      text: B(() =>
+        L('**Before** the script runs, the engine scans the whole code (**creation phase / hoisting**):\n', 'Script chalne se **pehle** engine poore code ko scan karta hai (**creation phase / hoisting**):\n') +
+        (hoisted.length ? hoisted.map((x) => '• ' + x).join('\n') : L('• no declarations', '• koi declaration nahi')) +
+        L(`\n\`this\` = window (global object).${strict ? ' **"use strict"** mode is on.' : ''} Now the **execution phase** starts, line by line.`, `\n\`this\` = window (global object).${strict ? ' **"use strict"** mode on hai.' : ''} Ab **execution phase** line-by-line shuru hoga.`)
+      ),
       phase: 'creation',
     });
     frame.phase = 'execution';
@@ -825,7 +830,10 @@ export class Interpreter {
         const b = this.toBoolean(t);
         this.record('stmt', node, {
           title: `if (${this.srcOf(node.test, 40)}) → ${b}`,
-          text: `Condition \`${this.srcOf(node.test)}\` ka result **${this.pv(t)}** (${b ? 'truthy' : 'falsy'}) hai, isliye ${b ? '**if** wala block' : node.alternate ? '**else** wala block' : 'block skip'} chalega.`,
+          text: B(() => L(
+            `Condition \`${this.srcOf(node.test)}\` evaluates to **${this.pv(t)}** (${b ? 'truthy' : 'falsy'}), so ${b ? 'the **if** block runs' : node.alternate ? 'the **else** block runs' : 'the block is skipped'}.`,
+            `Condition \`${this.srcOf(node.test)}\` ka result **${this.pv(t)}** (${b ? 'truthy' : 'falsy'}) hai, isliye ${b ? '**if** wala block' : node.alternate ? '**else** wala block' : 'block skip'} chalega.`
+          )),
           short: true,
         });
         if (b) return yield* this.evalStatement(node.consequent);
@@ -835,7 +843,7 @@ export class Interpreter {
       case 'BlockStatement':
         return yield* this.evalBlock(node);
       case 'EmptyStatement':
-        this.record('stmt', node, { title: 'Empty statement', text: '`;` — kuch nahi hua.', short: true });
+        this.record('stmt', node, { title: 'Empty statement', text: bi('`;` — nothing happened.', '`;` — kuch nahi hua.'), short: true });
         return undefined;
       case 'ForStatement':
         return yield* this.evalFor(node, labels);
@@ -863,7 +871,10 @@ export class Interpreter {
         const v = yield* this.evalExpr(node.argument);
         this.record('throw', node, {
           title: `throw ${this.pv(v)}`,
-          text: `\`throw\` hua: **${this.pv(v)}**. Ab normal flow ruk gaya — engine call stack mein upar ki taraf sabse nazdeeki \`try/catch\` dhoondhega. Na mila toh ye **uncaught** error ban jayega.`,
+          text: B(() => L(
+            `\`throw\`: **${this.pv(v)}**. Normal flow stops here — the engine walks up the call stack looking for the nearest \`try/catch\`. If there is none, this becomes an **uncaught** error.`,
+            `\`throw\` hua: **${this.pv(v)}**. Ab normal flow ruk gaya — engine call stack mein upar ki taraf sabse nazdeeki \`try/catch\` dhoondhega. Na mila toh ye **uncaught** error ban jayega.`
+          )),
           kind: 'err',
         });
         throw new JSThrow(v);
@@ -871,12 +882,12 @@ export class Interpreter {
       case 'TryStatement':
         return yield* this.evalTry(node);
       case 'DebuggerStatement':
-        this.record('stmt', node, { title: '🐞 debugger', text: '`debugger` statement: DevTools khula ho toh yahan execution pause hota. Yahan bhi player ise breakpoint ki tarah treat karta hai.', debugger: true });
+        this.record('stmt', node, { title: '🐞 debugger', text: bi('`debugger` statement: with DevTools open, execution would pause here. The player treats it like a breakpoint too.', '`debugger` statement: DevTools khula ho toh yahan execution pause hota. Yahan bhi player ise breakpoint ki tarah treat karta hai.'), debugger: true });
         return undefined;
       case 'ImportDeclaration':
       case 'ExportNamedDeclaration':
       case 'ExportDefaultDeclaration':
-        this.throwError('SyntaxError', 'Cannot use import/export outside a module (ye lab classic <script> chalata hai)', node);
+        this.throwError('SyntaxError', L('Cannot use import/export outside a module (this lab runs a classic <script>)', 'Cannot use import/export outside a module (ye lab classic <script> chalata hai)'), node);
         break;
       default:
         this.throwError('SyntaxError', `Unsupported statement: ${node.type} (simplified engine)`, node);
@@ -899,7 +910,7 @@ export class Interpreter {
     if (notes.length) {
       const main = notes.find((n) => n.primary) || notes[0];
       title = main.title;
-      text = notes.length === 1 ? main.text : notes.map((n) => `• **${n.title}** — ${n.text}`).join('\n');
+      text = notes.length === 1 ? main.text : B(() => notes.map((n) => `• **${T(n.title)}** — ${T(n.text)}`).join('\n'));
       kind = main.kind;
     } else {
       ({ title, text } = this.describe(node, value));
@@ -920,16 +931,28 @@ export class Interpreter {
           })
           .join(', ');
       });
-      const tdz = node.kind !== 'var' ? ` (\`${node.kind}\` binding ab initialize hua — TDZ khatam)` : ' (`var` pehle se hoisted tha `undefined` ke saath, ab value assign hui)';
-      return { title: `${node.kind} declaration`, text: `${parts.join(', ')}${tdz}` };
+      const list = parts.join(', ');
+      const text =
+        node.kind !== 'var'
+          ? bi(`${list} (the \`${node.kind}\` binding is now initialized — TDZ over)`, `${list} (\`${node.kind}\` binding ab initialize hua — TDZ khatam)`)
+          : bi(`${list} (\`var\` was already hoisted with \`undefined\`; now the value is assigned)`, `${list} (\`var\` pehle se hoisted tha \`undefined\` ke saath, ab value assign hui)`);
+      return { title: `${node.kind} declaration`, text };
     }
-    if (node.type === 'ClassDeclaration') return { title: `class ${node.id.name}`, text: `Class \`${node.id.name}\` bani: constructor function + \`prototype\` object (methods wahan rehte hain). Class binding ka TDZ ab khatam.` };
+    if (node.type === 'ClassDeclaration') {
+      const n = node.id.name;
+      return { title: `class ${n}`, text: bi(`Class \`${n}\` created: a constructor function + a \`prototype\` object (methods live there). The class binding's TDZ is now over.`, `Class \`${n}\` bani: constructor function + \`prototype\` object (methods wahan rehte hain). Class binding ka TDZ ab khatam.`) };
+    }
     const e = node.expression;
-    if (e?.type === 'AssignmentExpression') return { title: `Assignment`, text: `\`${this.srcOf(e.left)}\` ${e.operator} … → ab value **${this.pv(value)}** hai.` };
-    if (e?.type === 'UpdateExpression') return { title: `${this.srcOf(e)}`, text: `\`${this.srcOf(e.argument)}\` update hua.` };
+    if (e?.type === 'AssignmentExpression') {
+      const l = this.srcOf(e.left);
+      const v = this.pv(value);
+      return { title: `Assignment`, text: bi(`\`${l}\` ${e.operator} … → the value is now **${v}**.`, `\`${l}\` ${e.operator} … → ab value **${v}** hai.`) };
+    }
+    if (e?.type === 'UpdateExpression') return { title: `${this.srcOf(e)}`, text: bi(`\`${this.srcOf(e.argument)}\` updated.`, `\`${this.srcOf(e.argument)}\` update hua.`) };
+    const res = value !== undefined ? this.pv(value) : null;
     if (e?.type === 'CallExpression' || e?.type === 'AwaitExpression' || e?.type === 'NewExpression')
-      return { title: `Line ${node.loc.start.line} complete`, text: `\`${src}\` complete hua${value !== undefined ? `, result: **${this.pv(value)}**` : ''}.` };
-    return { title: `Line ${node.loc.start.line}`, text: `\`${src}\` execute hua${value !== undefined ? ` → **${this.pv(value)}**` : ''}.` };
+      return { title: `Line ${node.loc.start.line} complete`, text: bi(`\`${src}\` completed${res != null ? `, result: **${res}**` : ''}.`, `\`${src}\` complete hua${res != null ? `, result: **${res}**` : ''}.`) };
+    return { title: `Line ${node.loc.start.line}`, text: bi(`\`${src}\` executed${res != null ? ` → **${res}**` : ''}.`, `\`${src}\` execute hua${res != null ? ` → **${res}**` : ''}.`) };
   }
 
   *evalVarDecl(node) {
@@ -1060,10 +1083,18 @@ export class Interpreter {
         if (node.test) {
           const t = yield* this.evalExpr(node.test);
           const b = this.toBoolean(t);
-          const scope = perIter ? ` (har iteration ka **naya** \`let\` environment — closures isi copy ko capture karte hain)` : '';
-          this.loopStep(node, `loop: ${this.srcOf(node.test, 40)} → ${b}`, `Loop condition \`${this.srcOf(node.test)}\` → **${b}**${b ? `, iteration #${iter + 1} chalega` : ', loop khatam'}.${b && iter === 0 ? scope : ''}`);
+          const src = this.srcOf(node.test);
+          const showScope = perIter && b && iter === 0;
+          this.loopStep(
+            node,
+            `loop: ${this.srcOf(node.test, 40)} → ${b}`,
+            bi(
+              `Loop condition \`${src}\` → **${b}**${b ? `, iteration #${iter + 1} runs` : ', loop ends'}.${showScope ? ' (every iteration gets a **new** `let` environment — closures capture that copy)' : ''}`,
+              `Loop condition \`${src}\` → **${b}**${b ? `, iteration #${iter + 1} chalega` : ', loop khatam'}.${showScope ? ' (har iteration ka **naya** `let` environment — closures isi copy ko capture karte hain)' : ''}`
+            )
+          );
           if (!b) break;
-        } else this.loopStep(node, `for(;;) iteration #${iter + 1}`, 'Condition nahi hai → loop chalta rahega jab tak `break` na ho.');
+        } else this.loopStep(node, `for(;;) iteration #${iter + 1}`, bi('No condition → the loop keeps running until a `break`.', 'Condition nahi hai → loop chalta rahega jab tak `break` na ho.'));
         const c = yield* this.evalStatement(node.body);
         if (c) {
           if (c.type === 'break' && (!c.label || labels?.has(c.label))) break;
@@ -1086,7 +1117,7 @@ export class Interpreter {
       if (!isDo || iter > 0) {
         const t = yield* this.evalExpr(node.test);
         const b = this.toBoolean(t);
-        this.loopStep(node, `while (${this.srcOf(node.test, 40)}) → ${b}`, `Condition \`${this.srcOf(node.test)}\` → **${b}**${b ? `, iteration #${iter + 1}` : ', loop khatam'}.`);
+        this.loopStep(node, `while (${this.srcOf(node.test, 40)}) → ${b}`, bi(`Condition \`${this.srcOf(node.test)}\` → **${b}**${b ? `, iteration #${iter + 1}` : ', loop ends'}.`, `Condition \`${this.srcOf(node.test)}\` → **${b}**${b ? `, iteration #${iter + 1}` : ', loop khatam'}.`));
         if (!b) break;
       }
       const c = yield* this.evalStatement(node.body);
@@ -1103,7 +1134,7 @@ export class Interpreter {
     const f = this.frame;
     const saved = f.env;
     const isOf = node.type === 'ForOfStatement';
-    if (node.await) this.throwError('SyntaxError', '`for await` is engine mein supported nahi hai (simplified engine)', node);
+    if (node.await) this.throwError('SyntaxError', L('`for await` is not supported by this simplified engine', '`for await` is engine mein supported nahi hai (simplified engine)'), node);
     const decl = node.left.type === 'VariableDeclaration' ? node.left : null;
     const lexical = decl && decl.kind !== 'var';
     const right = yield* this.evalExpr(node.right);
@@ -1134,13 +1165,13 @@ export class Interpreter {
           const r = yield* this.iterStep(it);
           if (r.done) {
             it = null;
-            this.loopStep(node, 'for…of: done', 'Iterator ne `done: true` diya → loop khatam.');
+            this.loopStep(node, 'for…of: done', bi('The iterator returned `done: true` → loop ends.', 'Iterator ne `done: true` diya → loop khatam.'));
             break;
           }
           value = r.value;
         } else {
           if (i >= keys.length) {
-            this.loopStep(node, 'for…in: done', 'Saari enumerable keys ho gayi → loop khatam.');
+            this.loopStep(node, 'for…in: done', bi('All enumerable keys visited → loop ends.', 'Saari enumerable keys ho gayi → loop khatam.'));
             break;
           }
           const { k, o } = keys[i];
@@ -1157,7 +1188,15 @@ export class Interpreter {
           yield* this.bindPattern(decl.declarations[0].id, value, 'init');
         } else if (decl) yield* this.bindPattern(decl.declarations[0].id, value, 'assign');
         else yield* this.bindPattern(node.left, value, 'assign');
-        this.loopStep(node, `${isOf ? 'for…of' : 'for…in'} #${i + 1}: ${this.pv(value)}`, `${isOf ? 'Iterator se agli value' : 'Agli enumerable key'}: **${this.pv(value)}**${lexical ? ' (har iteration ka naya binding)' : ''}.`);
+        const pvv = this.pv(value);
+        this.loopStep(
+          node,
+          `${isOf ? 'for…of' : 'for…in'} #${i + 1}: ${pvv}`,
+          bi(
+            `${isOf ? 'Next value from the iterator' : 'Next enumerable key'}: **${pvv}**${lexical ? ' (a new binding for every iteration)' : ''}.`,
+            `${isOf ? 'Iterator se agli value' : 'Agli enumerable key'}: **${pvv}**${lexical ? ' (har iteration ka naya binding)' : ''}.`
+          )
+        );
         const c = yield* this.evalStatement(node.body);
         f.env = saved;
         i++;
@@ -1212,7 +1251,13 @@ export class Interpreter {
       if (matched < 0) matched = node.cases.findIndex((c) => !c.test);
       this.record('stmt', node, {
         title: `switch (${this.srcOf(node.discriminant, 30)})`,
-        text: matched < 0 ? `Value **${this.pv(d)}** kisi case se match nahi hui (\`===\` comparison) aur default nahi hai.` : `Value **${this.pv(d)}** ${node.cases[matched].test ? `\`case ${this.srcOf(node.cases[matched].test)}\` se \`===\` match hui` : 'kisi case se match nahi hui → `default`'}. \`break\` tak (fall-through ke saath) statements chalenge.`,
+        text: B(() =>
+          matched < 0
+            ? L(`Value **${this.pv(d)}** matched no case (\`===\` comparison) and there is no default.`, `Value **${this.pv(d)}** kisi case se match nahi hui (\`===\` comparison) aur default nahi hai.`)
+            : node.cases[matched].test
+              ? L(`Value **${this.pv(d)}** matched \`case ${this.srcOf(node.cases[matched].test)}\` with \`===\`. Statements run until \`break\` (with fall-through).`, `Value **${this.pv(d)}** \`case ${this.srcOf(node.cases[matched].test)}\` se \`===\` match hui. \`break\` tak (fall-through ke saath) statements chalenge.`)
+              : L(`Value **${this.pv(d)}** matched no case → \`default\`. Statements run until \`break\` (with fall-through).`, `Value **${this.pv(d)}** kisi case se match nahi hui → \`default\`. \`break\` tak (fall-through ke saath) statements chalenge.`)
+        ),
         short: true,
       });
       if (matched < 0) return undefined;
@@ -1258,7 +1303,15 @@ export class Interpreter {
     if (node.finalizer) {
       this.record('stmt', node.finalizer, {
         title: 'finally block',
-        text: `\`finally\` hamesha chalta hai — ${thrown ? 'exception pending hai, finally ke baad dobara throw hoga (agar finally khud return/throw na kare)' : completion?.type === 'return' ? 'try ne `return` kiya tha, phir bhi finally pehle chalega' : 'try/catch normally complete hua'}.`,
+        text: B(() =>
+          L('`finally` always runs — ', '`finally` hamesha chalta hai — ') +
+          (thrown
+            ? L('an exception is pending and will be re-thrown after finally (unless finally itself returns/throws)', 'exception pending hai, finally ke baad dobara throw hoga (agar finally khud return/throw na kare)')
+            : completion?.type === 'return'
+              ? L('try already did a `return`, but finally still runs first', 'try ne `return` kiya tha, phir bhi finally pehle chalega')
+              : L('try/catch completed normally', 'try/catch normally complete hua')) +
+          '.'
+        ),
         short: true,
       });
       const fc = yield* this.evalBlock(node.finalizer);
@@ -1277,8 +1330,11 @@ export class Interpreter {
     try {
       if (handler.param) yield* this.bindPattern(handler.param, value, 'init');
       this.record('stmt', handler, {
-        title: 'catch — exception pakda gaya',
-        text: `Exception **${this.pv(value)}** is \`catch\` ne pakad liya${handler.param ? ` (\`${this.srcOf(handler.param)}\` mein)` : ''}. Program ab normally aage chalega.`,
+        title: bi('catch — exception caught', 'catch — exception pakda gaya'),
+        text: B(() => L(
+          `This \`catch\` caught the exception **${this.pv(value)}**${handler.param ? ` (in \`${this.srcOf(handler.param)}\`)` : ''}. The program now continues normally.`,
+          `Exception **${this.pv(value)}** is \`catch\` ne pakad liya${handler.param ? ` (\`${this.srcOf(handler.param)}\` mein)` : ''}. Program ab normally aage chalega.`
+        )),
         kind: 'ok',
       });
       return yield* this.evalBlock(handler.body, 'catch block');
@@ -1459,11 +1515,11 @@ export class Interpreter {
           const e = this.thisEnv();
           return e?.newTarget;
         }
-        this.throwError('SyntaxError', `${node.meta.name}.${node.property.name} supported nahi hai`, node);
+        this.throwError('SyntaxError', L(`${node.meta.name}.${node.property.name} is not supported`, `${node.meta.name}.${node.property.name} supported nahi hai`), node);
         break;
       }
       case 'ImportExpression':
-        this.throwError('SyntaxError', 'dynamic import() is lab mein supported nahi hai', node);
+        this.throwError('SyntaxError', L('dynamic import() is not supported in this lab', 'dynamic import() is lab mein supported nahi hai'), node);
         break;
       default:
         this.throwError('SyntaxError', `Unsupported expression: ${node.type} (simplified engine)`, node);
@@ -1550,7 +1606,7 @@ export class Interpreter {
         const k = typeof key === 'number' ? String(key) : key;
         const ok = obj.deleteOwn(k);
         if (!ok && this.isStrict()) this.throwError('TypeError', `Cannot delete property '${String(k)}' of ${this.pv(obj, 0)}`, node);
-        if (ok) this.note('delete', `\`${this.srcOf(a)}\` property object se hata di gayi. (V8 mein delete se object **dictionary (slow) mode** mein ja sakta hai.)`);
+        if (ok) this.note('delete', bi(`Property \`${this.srcOf(a)}\` was removed from the object. (In V8, \`delete\` can push an object into **dictionary (slow) mode**.)`, `\`${this.srcOf(a)}\` property object se hata di gayi. (V8 mein delete se object **dictionary (slow) mode** mein ja sakta hai.)`));
         return ok;
       }
       if (a.type === 'Identifier') {
@@ -1886,13 +1942,13 @@ export class Interpreter {
   }
 
   thisDescription(f, thisArg, info, thisVal) {
-    if (f.isArrow) return 'arrow function — apna `this` nahi hota, bahar wale scope ka `this` (lexical) use hota hai';
+    if (f.isArrow) return bi('arrow function — it has no own `this`; it uses the `this` of the outer scope (lexical)', 'arrow function — apna `this` nahi hota, bahar wale scope ka `this` (lexical) use hota hai');
     switch (info.reason) {
-      case 'new': return '`new` call — naya khaali object bana aur `this` usse bind hua';
-      case 'super': return '`super()` — parent constructor naye object ko initialize kar raha hai';
-      case 'method': return `method call (\`obj.${f.name || 'fn'}()\`) — \`this\` = dot ke left wala object`;
-      case 'bound': return '`bind`/`call`/`apply` se explicitly diya gaya `this`';
-      case 'getter': return 'getter — `this` = jis object pe property padhi gayi';
+      case 'new': return bi('`new` call — a new empty object was created and `this` is bound to it', '`new` call — naya khaali object bana aur `this` usse bind hua');
+      case 'super': return bi('`super()` — the parent constructor initializes the new object', '`super()` — parent constructor naye object ko initialize kar raha hai');
+      case 'method': return bi(`method call (\`obj.${f.name || 'fn'}()\`) — \`this\` = the object left of the dot`, `method call (\`obj.${f.name || 'fn'}()\`) — \`this\` = dot ke left wala object`);
+      case 'bound': return bi('`this` given explicitly via `bind`/`call`/`apply`', '`bind`/`call`/`apply` se explicitly diya gaya `this`');
+      case 'getter': return bi('getter — `this` = the object the property was read from', 'getter — `this` = jis object pe property padhi gayi');
       default:
         if (thisArg === undefined || thisArg === null) return f.strict ? 'plain call, **strict mode** → `this` = undefined' : 'plain call, sloppy mode → `this` = window (global object)';
         return `\`this\` = ${this.pv(thisVal)}`;
@@ -1920,7 +1976,7 @@ export class Interpreter {
       env.homeObject = f.homeObject;
     }
     if (info.reason === 'microtask' && f.isArrow) env.viaMicrotask = true;
-    if (f.isAsync && f.isGenerator) this.throwError('SyntaxError', 'async generator functions (`async function*`) is lab ke simplified engine mein supported nahi hain', info.node);
+    if (f.isAsync && f.isGenerator) this.throwError('SyntaxError', L("async generator functions (`async function*`) are not supported by this lab's simplified engine", 'async generator functions (`async function*`) is lab ke simplified engine mein supported nahi hain'), info.node);
     const callLine = info.node?.loc?.start.line ?? this.frame?.line;
     const frame = this.pushFrame({
       kind: 'function',
@@ -1944,8 +2000,11 @@ export class Interpreter {
       if (f.isGenerator) {
         const g = this.createGenerator(f, frame);
         this.record('call', info.node || f.node, {
-          title: `${name}() → generator object bana`,
-          text: `Generator function call karne se body **nahi** chalti — sirf ek **generator object** milta hai. Body tab chalegi jab \`.next()\` call hoga (har \`yield\` pe pause).`,
+          title: bi(`${name}() → generator object created`, `${name}() → generator object bana`),
+          text: bi(
+            'Calling a generator function does **not** run its body — you only get a **generator object**. The body runs when `.next()` is called (pausing at every `yield`).',
+            'Generator function call karne se body **nahi** chalti — sirf ek **generator object** milta hai. Body tab chalegi jab `.next()` call hoga (har `yield` pe pause).'
+          ),
           kind: 'stack',
         });
         this.popFrame(frame);
@@ -1977,20 +2036,22 @@ export class Interpreter {
       if (bind.length > 8) break;
       bind.push(b.init ? `\`${k}\` = ${this.pv(b.value)}` : `\`${k}\` → <uninitialized> (TDZ)`);
     }
-    const via =
-      info.reason === 'microtask' ? 'Microtask queue se aaya callback' :
-      info.reason === 'task' ? 'Task queue se aaya callback' :
+    const callSrc = info.node ? this.srcOf(info.node, 50) : '';
+    const via = () =>
+      info.reason === 'microtask' ? L('A callback from the microtask queue', 'Microtask queue se aaya callback') :
+      info.reason === 'task' ? L('A callback from the task queue', 'Task queue se aaya callback') :
       info.reason === 'raf' ? 'requestAnimationFrame callback' :
       info.reason === 'event' ? 'Event listener' :
-      info.node ? `Line ${info.node.loc.start.line} pe \`${this.srcOf(info.node, 50)}\`` : 'Callback';
+      info.node ? L(`\`${callSrc}\` on line ${info.node.loc.start.line}`, `Line ${info.node.loc.start.line} pe \`${callSrc}\``) : 'Callback';
     this.record('call', info.node && info.reason !== 'microtask' ? info.node : f.node, {
-      title: `${f.isAsync ? 'async ' : ''}${name}() — naya Execution Context push`,
-      text:
-        `${via} → **${name}** ke liye naya **Function Execution Context** bana aur call stack pe push hua.\n` +
-        `**Creation phase:** ${bind.length ? bind.join(', ') : 'koi local binding nahi'}.\n` +
-        `\`this\`: ${frame.thisReason}.` +
-        (f.isAsync ? '\n`async` function: body **synchronously** chalegi pehle `await` tak.' : '') +
-        (f.env && f.env.kind !== 'global' ? `\nScope chain: is function ka outer = **${f.env.name}** (jahan function *define* hua tha — lexical scope).` : ''),
+      title: bi(`${f.isAsync ? 'async ' : ''}${name}() — new Execution Context pushed`, `${f.isAsync ? 'async ' : ''}${name}() — naya Execution Context push`),
+      text: B(() =>
+        L(`${via()} → a new **Function Execution Context** was created for **${name}** and pushed onto the call stack.\n`, `${via()} → **${name}** ke liye naya **Function Execution Context** bana aur call stack pe push hua.\n`) +
+        `**Creation phase:** ${bind.length ? bind.join(', ') : L('no local bindings', 'koi local binding nahi')}.\n` +
+        `\`this\`: ${T(frame.thisReason)}.` +
+        (f.isAsync ? L('\n`async` function: the body runs **synchronously** until the first `await`.', '\n`async` function: body **synchronously** chalegi pehle `await` tak.') : '') +
+        (f.env && f.env.kind !== 'global' ? L(`\nScope chain: this function's outer = **${f.env.name}** (where the function was **defined** — lexical scope).`, `\nScope chain: is function ka outer = **${f.env.name}** (jahan function **define** hua tha — lexical scope).`) : '')
+      ),
       kind: 'stack',
       phase: 'creation',
     });
@@ -2005,15 +2066,21 @@ export class Interpreter {
       const main = notes.find((n) => n.primary) || notes[0];
       this.notes = [];
       this.record('return', node, {
-        title: `${main.title} · ${name}() → ${this.pv(c.value)}`,
-        text: `Arrow function ki expression body \`${this.srcOf(f.node.body, 50)}\` chali:\n${notes.map((n) => `• ${n.text}`).join('\n')}\nPhir implicit return **${this.pv(c.value)}** → context stack se pop.`,
+        title: B(() => `${T(main.title)} · ${name}() → ${this.pv(c.value)}`),
+        text: B(() => L(
+          `The arrow function's expression body \`${this.srcOf(f.node.body, 50)}\` ran:\n${notes.map((n) => `• ${T(n.text)}`).join('\n')}\nThen the implicit return **${this.pv(c.value)}** → the context is popped off the stack.`,
+          `Arrow function ki expression body \`${this.srcOf(f.node.body, 50)}\` chali:\n${notes.map((n) => `• ${T(n.text)}`).join('\n')}\nPhir implicit return **${this.pv(c.value)}** → context stack se pop.`
+        )),
         kind: main.kind === 'err' ? 'err' : 'stack',
       });
       return;
     }
     this.record('return', node, {
       title: `${name}() returned ${this.pv(c.value)}`,
-      text: `${c.node ? `\`return\` mila` : 'Function body khatam (implicit `return undefined`)'} → **${name}** ne **${this.pv(c.value)}** return kiya. Iska execution context ab call stack se **pop** hoga${frame.env.vars.size ? '; uske local variables tabhi bachenge jab koi closure unhe reference kar raha ho' : ''}.`,
+      text: B(() => L(
+        `${c.node ? 'Reached `return`' : 'End of the function body (implicit `return undefined`)'} → **${name}** returned **${this.pv(c.value)}**. Its execution context is now **popped** off the call stack${frame.env.vars.size ? '; its local variables survive only if some closure still references them' : ''}.`,
+        `${c.node ? '`return` mila' : 'Function body khatam (implicit `return undefined`)'} → **${name}** ne **${this.pv(c.value)}** return kiya. Iska execution context ab call stack se **pop** hoga${frame.env.vars.size ? '; uske local variables tabhi bachenge jab koi closure unhe reference kar raha ho' : ''}.`
+      )),
       kind: 'stack',
     });
   }
@@ -2219,7 +2286,10 @@ export class Interpreter {
           this.notes = [];
           this.record('return', null, {
             title: `${frame.name}() — exception → promise REJECTED`,
-            text: `\`async\` function ke andar exception **${this.pv(e.value)}** uncaught raha, isliye ye throw nahi karta — iska returned **promise reject** ho jata hai. Jo \`.catch\`/\`await\` is promise pe hai wahi ise handle karega.`,
+            text: B(() => L(
+              `The exception **${this.pv(e.value)}** was not caught inside the \`async\` function, so the call does not throw — instead its returned **promise is rejected**. Whatever \`.catch\`/\`await\` is attached to that promise will handle it.`,
+              `\`async\` function ke andar exception **${this.pv(e.value)}** uncaught raha, isliye ye throw nahi karta — iska returned **promise reject** ho jata hai. Jo \`.catch\`/\`await\` is promise pe hai wahi ise handle karega.`
+            )),
             kind: 'err',
           });
           return;
@@ -2237,8 +2307,14 @@ export class Interpreter {
         this.record('return', c.node || null, {
           title: `${frame.name}() complete → promise resolve(${this.pv(c.value)})`,
           text: isThen
-            ? `Async function ne ek **promise/thenable** return kiya. Spec ke hisaab se outer promise isko seedha adopt nahi karta: **NewPromiseResolveThenableJob** microtask queue mein jayega, jo phir \`then\` lagayega → isliye **2 extra microtask ticks** lagte hain (\`return await p\` vs \`return p\` ka famous difference).`
-            : `Async function poora chal gaya, isliye uska returned promise **${this.pv(c.value)}** se **fulfill** hoga. Jo \`then\`/\`await\` is promise pe wait kar rahe hain unke reaction jobs **microtask queue** mein jayenge.`,
+            ? bi(
+                'The async function returned a **promise/thenable**. Per the spec the outer promise does not adopt it directly: a **NewPromiseResolveThenableJob** goes to the microtask queue and then attaches `then` → that costs **2 extra microtask ticks** (the famous `return await p` vs `return p` difference).',
+                'Async function ne ek **promise/thenable** return kiya. Spec ke hisaab se outer promise isko seedha adopt nahi karta: **NewPromiseResolveThenableJob** microtask queue mein jayega, jo phir `then` lagayega → isliye **2 extra microtask ticks** lagte hain (`return await p` vs `return p` ka famous difference).'
+              )
+            : B(() => L(
+                `The async function finished, so its returned promise is **fulfilled** with **${this.pv(c.value)}**. Reaction jobs of any \`then\`/\`await\` waiting on this promise go to the **microtask queue**.`,
+                `Async function poora chal gaya, isliye uska returned promise **${this.pv(c.value)}** se **fulfill** hoga. Jo \`then\`/\`await\` is promise pe wait kar rahe hain unke reaction jobs **microtask queue** mein jayenge.`
+              )),
           kind: 'micro',
         });
         return;
@@ -2267,11 +2343,19 @@ export class Interpreter {
       this.performPromiseThen(p, onFul, onRej, null);
       this.record('await', sig.node, {
         title: `await → ${frame.name}() suspend`,
-        text:
-          (native ? `\`await\` ko ek native promise mila (state: **${p.state}**)` : `\`await ${this.pv(sig.value)}\`: value promise nahi hai, toh \`PromiseResolve\` ne use ek already-resolved promise mein wrap kiya`) +
-          `. ${frame.name}() yahin **suspend** ho gaya: uska execution context call stack se hat gaya (state heap mein save hai). ` +
-          (wasSettled ? 'Promise already settled hai, isliye **resume job abhi microtask queue mein** chala gaya (1 tick).' : 'Promise abhi pending hai — jab settle hoga tab resume job microtask queue mein jayega.') +
-          ' Control ab caller ko wapas jata hai.',
+        text: B(() =>
+          (native
+            ? L(`\`await\` got a native promise (state: **${p.state}**)`, `\`await\` ko ek native promise mila (state: **${p.state}**)`)
+            : L(`\`await ${this.pv(sig.value)}\`: the value is not a promise, so \`PromiseResolve\` wrapped it in an already-resolved promise`, `\`await ${this.pv(sig.value)}\`: value promise nahi hai, toh \`PromiseResolve\` ne use ek already-resolved promise mein wrap kiya`)) +
+          L(
+            `. ${frame.name}() is **suspended** right here: its execution context left the call stack (its state is saved on the heap). `,
+            `. ${frame.name}() yahin **suspend** ho gaya: uska execution context call stack se hat gaya (state heap mein save hai). `
+          ) +
+          (wasSettled
+            ? L('The promise is already settled, so the **resume job went to the microtask queue right away** (1 tick).', 'Promise already settled hai, isliye **resume job abhi microtask queue mein** chala gaya (1 tick).')
+            : L('The promise is still pending — the resume job goes to the microtask queue when it settles.', 'Promise abhi pending hai — jab settle hoga tab resume job microtask queue mein jayega.')) +
+          L(' Control now returns to the caller.', ' Control ab caller ko wapas jata hai.')
+        ),
         kind: 'micro',
       });
       return;
@@ -2286,8 +2370,12 @@ export class Interpreter {
     this.stack.push(frame);
     try {
       this.record('resume', frame.awaitNode || null, {
-        title: `${frame.name}() resume (await ke baad)`,
-        text: mode === 'throw' ? `Awaited promise **reject** hua tha → ${frame.name}() resume hua aur \`await\` wali jagah pe exception **${this.pv(value)}** throw hoga.` : `Microtask se ${frame.name}() wapas call stack pe aaya. \`await\` expression ki value = **${this.pv(value)}**. Ab agla code chalega.`,
+        title: bi(`${frame.name}() resumes (after await)`, `${frame.name}() resume (await ke baad)`),
+        text: B(() =>
+          mode === 'throw'
+            ? L(`The awaited promise was **rejected** → ${frame.name}() resumes and the exception **${this.pv(value)}** is thrown at the \`await\`.`, `Awaited promise **reject** hua tha → ${frame.name}() resume hua aur \`await\` wali jagah pe exception **${this.pv(value)}** throw hoga.`)
+            : L(`A microtask brought ${frame.name}() back onto the call stack. The \`await\` expression's value = **${this.pv(value)}**. The next code runs now.`, `Microtask se ${frame.name}() wapas call stack pe aaya. \`await\` expression ki value = **${this.pv(value)}**. Ab agla code chalega.`)
+        ),
         kind: 'micro',
       });
       this.asyncStep(frame, mode, value);
@@ -2328,7 +2416,11 @@ export class Interpreter {
     this.stack.push(frame);
     let r;
     try {
-      this.record('resume', null, { title: `${frame.name}() generator resume (.${mode}())`, text: `\`.${mode}(${this.pv(value)})\` → generator ka execution context wapas call stack pe aaya aur pichhle \`yield\` se aage chala.`, kind: 'stack' });
+      this.record('resume', null, {
+        title: `${frame.name}() generator resume (.${mode}())`,
+        text: B(() => L(`\`.${mode}(${this.pv(value)})\` → the generator's execution context is back on the call stack and continues after the previous \`yield\`.`, `\`.${mode}(${this.pv(value)})\` → generator ka execution context wapas call stack pe aaya aur pichhle \`yield\` se aage chala.`)),
+        kind: 'stack',
+      });
       try {
         r = mode === 'next' ? st.iter.next(value) : mode === 'throw' ? st.iter.throw(new JSThrow(value)) : st.iter.throw(new GenReturn(value));
       } catch (e) {
@@ -2341,12 +2433,19 @@ export class Interpreter {
     }
     if (r.done) {
       st.state = 'completed';
-      this.record('return', r.value.node, { title: `${frame.name}() generator done`, text: `Generator khatam: \`{ value: ${this.pv(r.value.value)}, done: true }\`.`, kind: 'stack' });
+      this.record('return', r.value.node, { title: `${frame.name}() generator done`, text: B(() => L(`Generator finished: \`{ value: ${this.pv(r.value.value)}, done: true }\`.`, `Generator khatam: \`{ value: ${this.pv(r.value.value)}, done: true }\`.`)), kind: 'stack' });
       return this.iterResult(r.value.value, true);
     }
     st.state = 'suspendedYield';
     this.suspended.add(frame);
-    this.record('yield', r.value.node, { title: `yield ${this.pv(r.value.value)}`, text: `\`yield\` pe generator **pause** hua → caller ko \`{ value: ${this.pv(r.value.value)}, done: false }\` mila. Uska context stack se hata, par state save hai.`, kind: 'stack' });
+    this.record('yield', r.value.node, {
+      title: `yield ${this.pv(r.value.value)}`,
+      text: B(() => L(
+        `The generator **paused** at \`yield\` → the caller got \`{ value: ${this.pv(r.value.value)}, done: false }\`. Its context left the stack, but its state is saved.`,
+        `\`yield\` pe generator **pause** hua → caller ko \`{ value: ${this.pv(r.value.value)}, done: false }\` mila. Uska context stack se hata, par state save hai.`
+      )),
+      kind: 'stack',
+    });
     return this.iterResult(r.value.value, false);
   }
 
@@ -2432,7 +2531,10 @@ export class Interpreter {
         const { resolve, reject } = self.createResolvingFunctions(promise);
         self.record('microtask', null, {
           title: 'PromiseResolveThenableJob',
-          text: `Ye job promise #${promise.id} ko ${native ? `promise #${resolution.id}` : 'thenable'} se "adopt" karwata hai: \`${native ? `promise#${resolution.id}` : 'thenable'}.then(resolve, reject)\` call hota hai. Isi wajah se promise se resolve karna **extra ticks** leta hai.`,
+          text: B(() => L(
+            `This job makes promise #${promise.id} "adopt" ${native ? `promise #${resolution.id}` : 'the thenable'}: it calls \`${native ? `promise#${resolution.id}` : 'thenable'}.then(resolve, reject)\`. That is why resolving with a promise costs **extra ticks**.`,
+            `Ye job promise #${promise.id} ko ${native ? `promise #${resolution.id}` : 'thenable'} se "adopt" karwata hai: \`${native ? `promise#${resolution.id}` : 'thenable'}.then(resolve, reject)\` call hota hai. Isi wajah se promise se resolve karna **extra ticks** leta hai.`
+          )),
           kind: 'micro',
         });
         try {
@@ -2443,7 +2545,14 @@ export class Interpreter {
         }
       },
     });
-    this.note('Thenable se resolve', `Promise #${promise.id} ko ek ${native ? 'promise' : 'thenable'} se resolve kiya gaya → turant fulfill **nahi** hota; **PromiseResolveThenableJob** microtask queue mein gaya.`, 'micro');
+    this.note(
+      bi('Resolved with a thenable', 'Thenable se resolve'),
+      B(() => L(
+        `Promise #${promise.id} was resolved with a ${native ? 'promise' : 'thenable'} → it is **not** fulfilled immediately; a **PromiseResolveThenableJob** went to the microtask queue.`,
+        `Promise #${promise.id} ko ek ${native ? 'promise' : 'thenable'} se resolve kiya gaya → turant fulfill **nahi** hota; **PromiseResolveThenableJob** microtask queue mein gaya.`
+      )),
+      'micro'
+    );
   }
 
   fulfillPromise(p, value) {
@@ -2453,7 +2562,15 @@ export class Interpreter {
     p.fulfillReactions = [];
     p.rejectReactions = [];
     p.touch();
-    this.note(`Promise #${p.id} fulfilled`, `Promise #${p.id} **fulfilled** hua (value: ${this.pv(value)})${reactions.length ? ` → uske ${reactions.length} \`then\` reaction(s) ab **microtask queue** mein gaye` : ' — abhi koi `then` registered nahi hai'}.`, 'micro', reactions.length ? undefined : { low: true });
+    this.note(
+      `Promise #${p.id} fulfilled`,
+      B(() => L(
+        `Promise #${p.id} is **fulfilled** (value: ${this.pv(value)})${reactions.length ? ` → its ${reactions.length} \`then\` reaction(s) went to the **microtask queue**` : ' — no `then` is registered yet'}.`,
+        `Promise #${p.id} **fulfilled** hua (value: ${this.pv(value)})${reactions.length ? ` → uske ${reactions.length} \`then\` reaction(s) ab **microtask queue** mein gaye` : ' — abhi koi `then` registered nahi hai'}.`
+      )),
+      'micro',
+      reactions.length ? undefined : { low: true }
+    );
     this.triggerReactions(reactions, value);
   }
 
@@ -2465,7 +2582,14 @@ export class Interpreter {
     p.rejectReactions = [];
     p.touch();
     if (!p.isHandled) this.host.trackRejection?.(p, 'reject');
-    this.note(`Promise #${p.id} rejected`, `Promise #${p.id} **rejected** hua (reason: ${this.pv(reason)})${reactions.length ? ` → ${reactions.length} reaction(s) microtask queue mein` : p.isHandled ? '' : ' — abhi koi handler nahi (unhandled rejection ban sakta hai)'}.`, 'err');
+    this.note(
+      `Promise #${p.id} rejected`,
+      B(() => L(
+        `Promise #${p.id} is **rejected** (reason: ${this.pv(reason)})${reactions.length ? ` → ${reactions.length} reaction(s) went to the microtask queue` : p.isHandled ? '' : ' — no handler yet (this can become an unhandled rejection)'}.`,
+        `Promise #${p.id} **rejected** hua (reason: ${this.pv(reason)})${reactions.length ? ` → ${reactions.length} reaction(s) microtask queue mein` : p.isHandled ? '' : ' — abhi koi handler nahi (unhandled rejection ban sakta hai)'}.`
+      )),
+      'err'
+    );
     this.triggerReactions(reactions, reason);
   }
 
@@ -2509,7 +2633,10 @@ export class Interpreter {
       abrupt = type === 'reject';
       this.record('microtask', null, {
         title: `Reaction job (pass-through)`,
-        text: `Is \`then\` mein ${type === 'fulfill' ? 'onFulfilled' : 'onRejected'} handler nahi tha, isliye value/reason **${this.pv(argument)}** seedha agle promise #${capability?.promise?.id ?? '?'} ko pass ho gaya (${abrupt ? 'reject' : 'fulfill'}).`,
+        text: B(() => L(
+          `This \`then\` had no ${type === 'fulfill' ? 'onFulfilled' : 'onRejected'} handler, so the value/reason **${this.pv(argument)}** passed straight to the next promise #${capability?.promise?.id ?? '?'} (${abrupt ? 'reject' : 'fulfill'}).`,
+          `Is \`then\` mein ${type === 'fulfill' ? 'onFulfilled' : 'onRejected'} handler nahi tha, isliye value/reason **${this.pv(argument)}** seedha agle promise #${capability?.promise?.id ?? '?'} ko pass ho gaya (${abrupt ? 'reject' : 'fulfill'}).`
+        )),
         kind: 'micro',
       });
     } else {
@@ -2529,8 +2656,14 @@ export class Interpreter {
     if (chained && this.notes.length) {
       this.notes = [];
       this.record('microtask', null, {
-        title: `then() ka promise #${dp.id} ${dp.state === 'pending' ? 'adopt ho raha hai' : dp.state} → agla .then queue`,
-        text: `Har \`.then()\` ek **naya promise** return karta hai. Callback ${abrupt ? 'ne throw kiya' : `ne **${this.pv(result)}** return kiya`}, isliye promise #${dp.id} ${dp.state === 'pending' ? '(ek promise se resolve hua, adopt karega)' : `**${dp.state}** hua`} — aur uspe chained ${chained} \`then\` reaction(s) ab microtask queue mein. **Promise chains aise hi ek-ek tick aage badhti hain.**`,
+        title: bi(
+          `then() promise #${dp.id} ${dp.state === 'pending' ? 'is adopting' : dp.state} → next .then queued`,
+          `then() ka promise #${dp.id} ${dp.state === 'pending' ? 'adopt ho raha hai' : dp.state} → agla .then queue`
+        ),
+        text: B(() => L(
+          `Every \`.then()\` returns a **new promise**. The callback ${abrupt ? 'threw' : `returned **${this.pv(result)}**`}, so promise #${dp.id} ${dp.state === 'pending' ? '(was resolved with a promise and will adopt it)' : `is **${dp.state}**`} — and the ${chained} \`then\` reaction(s) chained on it are now in the microtask queue. **This is how promise chains advance one tick at a time.**`,
+          `Har \`.then()\` ek **naya promise** return karta hai. Callback ${abrupt ? 'ne throw kiya' : `ne **${this.pv(result)}** return kiya`}, isliye promise #${dp.id} ${dp.state === 'pending' ? '(ek promise se resolve hua, adopt karega)' : `**${dp.state}** hua`} — aur uspe chained ${chained} \`then\` reaction(s) ab microtask queue mein. **Promise chains aise hi ek-ek tick aage badhti hain.**`
+        )),
         kind: 'micro',
       });
     } else this.notes = [];

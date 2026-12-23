@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runTrace, consoleOutput, parseCode } from '../../public/modules/browser/engine/index.js';
 import { markFromRoots } from '../../public/modules/browser/engine/snapshot.js';
+import { T } from '../../public/shared/i18n.js';
 
 const logs = (r) => consoleOutput(r, ['log']);
 const envByName = (step, name) => Object.values(step.envs).find((e) => e.name === name);
@@ -56,7 +57,7 @@ test('this binding is recorded on frames', () => {
   const call = r.steps.find((s) => s.kind === 'call');
   const top = call.stack.at(-1);
   assert.equal(top.thisV.t, 'ref');
-  assert.match(top.thisReason, /method call/);
+  assert.match(T(top.thisReason), /method call/);
 });
 
 test('TDZ access produces uncaught ReferenceError with V8 message', () => {

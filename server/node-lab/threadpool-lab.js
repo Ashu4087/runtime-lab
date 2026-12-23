@@ -3,7 +3,7 @@
 //   POST /api/node/threadpool/sync    { n, pool, iterations }
 //   POST /api/node/threadpool/custom  { code, pool }      → traced run of your own code
 import path from 'node:path';
-import { runNode, route, v, clientSignal, EXPERIMENTS, LabError } from './runner.js';
+import { runNode, route, v, clientSignal, EXPERIMENTS, LabError, msg } from './runner.js';
 import { traceRun } from './eventloop-lab.js';
 
 const HARNESS = path.join(EXPERIMENTS, 'threadpool.cjs');
@@ -19,8 +19,9 @@ async function experiment(params, pool, signal) {
   const result = r.events.find((e) => e.e === 'result');
   const err = r.events.find((e) => e.e === 'err');
   if (!result) {
-    if (r.timedOut) throw new LabError(504, 'Experiment 15 s mein khatam nahi hua — work size ya task count kam karo.');
-    throw new LabError(500, `Experiment fail hua: ${err?.msg || r.stderr.slice(0, 400) || `exit ${r.exitCode}`}`);
+    if (r.timedOut) throw new LabError(504, msg('The experiment did not finish within 15 s — lower the work size or the task count.', 'Experiment 15 s mein khatam nahi hua — work size ya task count kam karo.'));
+    const why = err?.msg || r.stderr.slice(0, 400) || `exit ${r.exitCode}`;
+    throw new LabError(500, msg(`The experiment failed: ${why}`, `Experiment fail hua: ${why}`));
   }
   return { ...result, node: r.node, platform: r.platform, durationMs: r.durationMs };
 }

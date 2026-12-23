@@ -3,6 +3,7 @@
 // interpreted callbacks through interp.call(), so the callback frames show up on the call stack.
 import { JSObject, JSArray, JSFunction, JSPromise, JSThrow, PrivateName, isObject, isCallable, typeOf, toIndex, isAccessor } from './values.js';
 import { preview, formatConsoleArgs, className } from './format.js';
+import { B, L, bi } from './lang.js';
 
 export function installBuiltins(I) {
   const realm = I.realm;
@@ -120,7 +121,7 @@ export function installBuiltins(I) {
     return o;
   };
   method(ObjectCtor, 'freeze', 1, (_t, [o]) => {
-    I.note('Object.freeze', `Object ab **frozen** hai: na nayi property add hogi, na existing change/delete hogi (**shallow** — nested objects freeze nahi hote).`);
+    I.note('Object.freeze', bi('The object is now **frozen**: no new properties can be added and existing ones cannot be changed or deleted (**shallow** — nested objects are not frozen).', 'Object ab **frozen** hai: na nayi property add hogi, na existing change/delete hogi (**shallow** — nested objects freeze nahi hote).'));
     return freezeLike(o, 'freeze');
   });
   method(ObjectCtor, 'seal', 1, (_t, [o]) => freezeLike(o, 'seal'));
@@ -263,7 +264,7 @@ export function installBuiltins(I) {
 
   // ---------------------------------------------------------------- Function
   const FP = X.FunctionPrototype;
-  const FunctionCtor = ctor('Function', 1, () => err('EvalError', 'Function constructor / eval is lab mein disabled hai (code string se function banana)'), () => err('EvalError', 'Function constructor is lab mein disabled hai'), FP);
+  const FunctionCtor = ctor('Function', 1, () => err('EvalError', L('Function constructor / eval is disabled in this lab (creating a function from a code string)', 'Function constructor / eval is lab mein disabled hai (code string se function banana)')), () => err('EvalError', L('Function constructor is disabled in this lab', 'Function constructor is lab mein disabled hai')), FP);
   defGlobal('Function', FunctionCtor);
   method(FP, 'call', 1, function* (t, [thisArg, ...args], info) {
     if (!isCallable(t)) err('TypeError', 'Function.prototype.call called on non-function');
@@ -277,7 +278,7 @@ export function installBuiltins(I) {
   method(FP, 'bind', 1, (t, [thisArg, ...args]) => {
     if (!isCallable(t)) err('TypeError', 'Bind must be called on a function');
     const b = new JSFunction(realm, { name: `bound ${t.name}`, length: Math.max(0, (t.getOwn('length')?.value ?? 0) - args.length), bound: { target: t, thisArg, args }, proto: t.proto });
-    I.note('bind', `\`${t.name || 'function'}.bind(${preview(thisArg, 0)})\` ne ek **naya bound function** banaya jiska \`this\` hamesha ${preview(thisArg, 0)} rahega.`);
+    I.note('bind', B(() => L(`\`${t.name || 'function'}.bind(${preview(thisArg, 0)})\` created a **new bound function** whose \`this\` is always ${preview(thisArg, 0)}.`, `\`${t.name || 'function'}.bind(${preview(thisArg, 0)})\` ne ek **naya bound function** banaya jiska \`this\` hamesha ${preview(thisArg, 0)} rahega.`)));
     return b;
   });
   method(FP, 'toString', 0, (t) => {
@@ -825,7 +826,7 @@ export function installBuiltins(I) {
   defGlobal('isNaN', I.fn('isNaN', 1, (_t, [v]) => Number.isNaN(num(v))));
   defGlobal('isFinite', I.fn('isFinite', 1, (_t, [v]) => Number.isFinite(num(v))));
   for (const n of ['encodeURIComponent', 'decodeURIComponent', 'encodeURI', 'decodeURI']) defGlobal(n, I.fn(n, 1, (_t, [v]) => globalThis[n](str(v))));
-  defGlobal('eval', I.fn('eval', 1, () => err('EvalError', 'eval() is lab mein disabled hai')));
+  defGlobal('eval', I.fn('eval', 1, () => err('EvalError', L('eval() is disabled in this lab', 'eval() is lab mein disabled hai'))));
 
   // ---------------------------------------------------------------- Math
   const MathObj = new JSObject(realm, X.ObjectPrototype, 'Math');
@@ -1047,7 +1048,7 @@ export function installBuiltins(I) {
     if (!isObject(args[0])) err('TypeError', 'WeakRef: target must be an object');
     const o = I.newObject(yield* protoFromNewTarget(nt, WRP), 'WeakRef');
     o.weakTarget = args[0];
-    I.note('WeakRef', 'WeakRef target ko **weakly** pakadta hai — sirf isi ke bharose object GC se nahi bachega. (Simulation mein GC khud nahi chalta, isliye `deref()` hamesha object deta hai; GC demo mein target unreachable dikhega.)', 'heap');
+    I.note('WeakRef', bi("A WeakRef holds its target **weakly** — it alone does not keep the object alive through GC. (The simulation never runs GC on its own, so `deref()` always returns the object; the GC demo shows the target as unreachable.)", 'WeakRef target ko **weakly** pakadta hai — sirf isi ke bharose object GC se nahi bachega. (Simulation mein GC khud nahi chalta, isliye `deref()` hamesha object deta hai; GC demo mein target unreachable dikhega.)'), 'heap');
     return o;
   }, WRP);
   WeakRefCtor.nativeGenConstruct = true;
@@ -1182,7 +1183,7 @@ function installPromise(I, { method, getter, ctor, err, defGlobal, cbInfo }) {
     }
     const promise = new JSPromise(I.realm, proto);
     const { resolve, reject } = I.createResolvingFunctions(promise);
-    I.note(`new Promise → Promise #${promise.id}`, `Naya promise #${promise.id} bana (state: **pending**). Executor function **abhi turant (synchronously)** chalega — Promise constructor async nahi hai!`, 'micro');
+    I.note(`new Promise → Promise #${promise.id}`, bi(`New promise #${promise.id} created (state: **pending**). The executor function runs **right now (synchronously)** — the Promise constructor is not async!`, `Naya promise #${promise.id} bana (state: **pending**). Executor function **abhi turant (synchronously)** chalega — Promise constructor async nahi hai!`), 'micro');
     try {
       yield* I.call(executor, undefined, [resolve, reject], { node: info?.node, reason: 'executor' });
     } catch (e) {
@@ -1214,11 +1215,28 @@ function installPromise(I, { method, getter, ctor, err, defGlobal, cbInfo }) {
     const st = t.state;
     I.performPromiseThen(t, onF, onR, cap);
     const h = isCallable(onF) ? onF : isCallable(onR) ? onR : null;
-    const which = isCallable(onF) && isCallable(onR) ? 'then(onFulfilled, onRejected)' : isCallable(onF) ? 'then callback' : isCallable(onR) ? 'onRejected callback' : 'then (bina handler)';
+    const which = () => (isCallable(onF) && isCallable(onR) ? 'then(onFulfilled, onRejected)' : isCallable(onF) ? 'then callback' : isCallable(onR) ? 'onRejected callback' : L('then (no handler)', 'then (bina handler)'));
+    const hName = h ? ` (\`${h.name || I.fnLabel(h)}\`)` : '';
     if (st === 'pending')
-      I.note(`.then() → reaction register`, `Promise #${t.id} abhi **pending** hai, isliye ${which}${h ? ` (\`${h.name || I.fnLabel(h)}\`)` : ''} ko promise ke andar **reaction** ki tarah save kiya gaya. Jab ye settle hoga tab callback microtask queue mein jayega. \`then\` ne naya promise #${cap.promise.id} return kiya.`, 'micro', { primary: true });
+      I.note(
+        `.then() → reaction register`,
+        B(() => L(
+          `Promise #${t.id} is still **pending**, so the ${which()}${hName} was stored inside the promise as a **reaction**. When it settles, the callback goes to the microtask queue. \`then\` returned the new promise #${cap.promise.id}.`,
+          `Promise #${t.id} abhi **pending** hai, isliye ${which()}${hName} ko promise ke andar **reaction** ki tarah save kiya gaya. Jab ye settle hoga tab callback microtask queue mein jayega. \`then\` ne naya promise #${cap.promise.id} return kiya.`
+        )),
+        'micro',
+        { primary: true }
+      );
     else
-      I.note(`.then() → microtask queue`, `Promise #${t.id} already **${st}** hai, isliye ${which} ka reaction job **seedha microtask queue** mein gaya. (Callback abhi nahi chalega — pehle current code / call stack khaali hoga.) \`then\` ne naya promise #${cap.promise.id} return kiya.`, 'micro', { primary: true });
+      I.note(
+        `.then() → microtask queue`,
+        B(() => L(
+          `Promise #${t.id} is already **${st}**, so the reaction job for the ${which()} went **straight to the microtask queue**. (The callback does not run yet — the current code / call stack must finish first.) \`then\` returned the new promise #${cap.promise.id}.`,
+          `Promise #${t.id} already **${st}** hai, isliye ${which()} ka reaction job **seedha microtask queue** mein gaya. (Callback abhi nahi chalega — pehle current code / call stack khaali hoga.) \`then\` ne naya promise #${cap.promise.id} return kiya.`
+        )),
+        'micro',
+        { primary: true }
+      );
     return cap.promise;
   }, { gen: true, display: 'Promise.prototype.then' });
 
@@ -1264,8 +1282,11 @@ function installPromise(I, { method, getter, ctor, err, defGlobal, cbInfo }) {
   method(PromiseCtor, 'resolve', 1, (C, [x]) => {
     if (!isObject(C)) err('TypeError', 'PromiseResolve called on non-object');
     const p = I.promiseResolve(C, x);
-    if (p === x) I.note('Promise.resolve(promise)', `\`Promise.resolve\` ko already ek native promise mila, toh **wahi promise** (#${p.id}) return hua — koi naya promise nahi.`, 'micro');
-    else I.note(`Promise.resolve → Promise #${p.id}`, `Naya promise #${p.id} ${p.state === 'fulfilled' ? `turant **fulfilled** (${preview(p.result, 1)})` : 'bana'}.`, 'micro', { low: true });
+    if (p === x) I.note('Promise.resolve(promise)', bi(`\`Promise.resolve\` already got a native promise, so it returned **that same promise** (#${p.id}) — no new promise.`, `\`Promise.resolve\` ko already ek native promise mila, toh **wahi promise** (#${p.id}) return hua — koi naya promise nahi.`), 'micro');
+    else {
+      const ful = p.state === 'fulfilled' ? preview(p.result, 1) : null;
+      I.note(`Promise.resolve → Promise #${p.id}`, bi(`New promise #${p.id} ${ful != null ? `is **fulfilled** immediately (${ful})` : 'created'}.`, `Naya promise #${p.id} ${ful != null ? `turant **fulfilled** (${ful})` : 'bana'}.`), 'micro', { low: true });
+    }
     return p;
   });
   method(PromiseCtor, 'reject', 1, function* (C, [r]) {

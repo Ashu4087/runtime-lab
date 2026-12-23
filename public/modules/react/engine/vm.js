@@ -9,6 +9,7 @@
 //  - rendering opportunity: after a task in which React called requestPaint() (commit) and the DOM is
 //    dirty → style/layout/paint (simplified: a real browser waits for the next vsync); rAF callbacks run
 //    on ~16.7ms frame boundaries.
+import { bi } from './text.js';
 export const FRAME_MS = 1000 / 60;
 
 const boundary = (() => {
@@ -256,11 +257,11 @@ export class VirtualBrowser {
     try {
       while (!this.aborted) {
         if (this.trace?.full) {
-          this.abort('Trace bahut lamba ho gaya (step limit). Shayad infinite loop hai, ya Detail level kam karo.');
+          this.abort(bi('The trace got too long (step limit). Maybe an infinite loop — or lower the detail level.', 'Trace bahut lamba ho gaya (step limit). Shayad infinite loop hai, ya Detail level kam karo.'));
           break;
         }
         if (Date.now() - realStart > realMs) {
-          this.abort('Simulation ne real time limit cross kar di — infinite loop?');
+          this.abort(bi('The simulation exceeded the real-time limit — infinite loop?', 'Simulation ne real time limit cross kar di — infinite loop?'));
           break;
         }
         if (this.dirty && this.paintRequested) {
@@ -290,7 +291,7 @@ export class VirtualBrowser {
         if (next.kind === 'timer' && !this.intervals.has(next.timerId)) this.timers.delete(next.timerId);
         await this.runTask(next);
         if (++count > maxTasks) {
-          this.abort(`${maxTasks} se zyada tasks — simulation rok di (infinite loop?).`);
+          this.abort(bi(`More than ${maxTasks} tasks — simulation stopped (infinite loop?).`, `${maxTasks} se zyada tasks — simulation rok di (infinite loop?).`));
           break;
         }
       }

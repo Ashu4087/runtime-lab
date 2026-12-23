@@ -1,6 +1,7 @@
 // Node.js Runtime section — shared front-end helpers (charts, run control, status, problems).
 // Used by event-loop.js, threadpool.js, http.js, streams-modules-workers.js.
-import { h, s, api, rich, kvTable, loadCss, select, helpTip } from '../../shared/ui.js';
+import { h, s, api, rich, kvTable, loadCss, select, helpTip, L, T } from '../../shared/ui.js';
+import { isBi } from '../../shared/i18n.js';
 
 export const loadNodeCss = () => loadCss(new URL('./node.css', import.meta.url));
 
@@ -78,7 +79,7 @@ export function statusLine() {
   };
   return {
     root,
-    running(label = 'Real Node.js process chal raha hai…') {
+    running(label = L('Real Node.js process is running…', 'Real Node.js process chal raha hai…')) {
       stop();
       const t0 = performance.now();
       const el = h('span', { class: 'nx-status__time' }, '0.0 s');
@@ -107,7 +108,7 @@ export function statusLine() {
 
 /* ------------------------------------------------------------------ problems (errors / timeouts / caps) */
 /**
- * Turn a run result into a friendly Hinglish problem box (or null if all good).
+ * Turn a run result into a friendly problem box in the current language (or null if all good).
  * Also marks the error line in the editor (if given).
  * Understands: syntaxError, err events (uncaught), timedOut, traceCapped, outputCapped, non-zero exit + stderr.
  */
@@ -127,7 +128,7 @@ export function problemBox(r, { editor, file = 'main.js', timeoutHint } = {}) {
         h('b', null, `Syntax error${se.line ? ` — line ${se.line}${se.col ? `:${se.col}` : ''}` : ''}`),
         h('div', { class: 'mono small' }, se.message),
         se.text ? h('pre', { class: 'nx-problem__code' }, se.text + '\n' + ' '.repeat(Math.max(0, (se.col || 1) - 1)) + '^') : null,
-        h('div', { class: 'small muted' }, rich('Code chala hi nahi — Node ne parse karte waqt hi error de diya. (Ye file **CommonJS** hai: `require()` use karo, `import` nahi.)'))
+        h('div', { class: 'small muted' }, rich(L('The code never ran — Node reported the error while parsing it. (This file is **CommonJS**: use `require()`, not `import`.)', 'Code chala hi nahi — Node ne parse karte waqt hi error de diya. (Ye file **CommonJS** hai: `require()` use karo, `import` nahi.)')))
       )
     );
   }
@@ -142,7 +143,15 @@ export function problemBox(r, { editor, file = 'main.js', timeoutHint } = {}) {
         h('b', null, `${e.origin === 'unhandledRejection' ? 'Unhandled promise rejection' : 'Uncaught exception'}${fr ? ` — ${fr.f}:${fr.l}${fr.c ? `:${fr.c}` : ''}` : ''}`),
         h('div', { class: 'mono small' }, `${e.name}: ${e.msg}`),
         e.stack ? h('details', null, h('summary', { class: 'small faint' }, 'stack trace'), h('pre', { class: 'nx-problem__code' }, e.stack)) : null,
-        h('div', { class: 'small muted' }, rich(e.origin === 'unhandledRejection' ? 'Promise reject hua aur kisi ne `.catch()` nahi lagaya → Node (v15+) process ko crash kar deta hai.' : 'Error throw hua aur kisi ne catch nahi kiya → process exit code 1 ke saath band. Trace mein error tak ke steps dikhenge.'))
+        h(
+          'div',
+          { class: 'small muted' },
+          rich(
+            e.origin === 'unhandledRejection'
+              ? L('A promise was rejected and nobody attached a `.catch()` → Node (v15+) crashes the process.', 'Promise reject hua aur kisi ne `.catch()` nahi lagaya → Node (v15+) process ko crash kar deta hai.')
+              : L('An error was thrown and nobody caught it → the process stopped with exit code 1. The trace shows the steps up to the error.', 'Error throw hua aur kisi ne catch nahi kiya → process exit code 1 ke saath band. Trace mein error tak ke steps dikhenge.')
+          )
+        )
       )
     );
   }
@@ -151,8 +160,18 @@ export function problemBox(r, { editor, file = 'main.js', timeoutHint } = {}) {
       h(
         'div',
         { class: 'nx-problem__item' },
-        h('b', null, `⏱ Timeout (${Math.round((r.timeoutMs || 8000) / 1000)} s) — process ko kill kiya`),
-        h('div', { class: 'small muted' }, rich(timeoutHint || 'Program khud khatam nahi hua. Shayad **infinite loop** hai, ya koi handle (server / interval / socket) abhi bhi open hai jo loop ko zinda rakh raha hai — jaise `server.close()` ya `clearInterval()` bhool gaye. Jo trace kill se pehle record hua, wo neeche dikh raha hai.'))
+        h('b', null, L(`⏱ Timeout (${Math.round((r.timeoutMs || 8000) / 1000)} s) — the process was killed`, `⏱ Timeout (${Math.round((r.timeoutMs || 8000) / 1000)} s) — process ko kill kiya`)),
+        h(
+          'div',
+          { class: 'small muted' },
+          rich(
+            timeoutHint ||
+              L(
+                'The program did not finish on its own. Maybe there is an **infinite loop**, or a handle (server / interval / socket) is still open and keeps the loop alive — e.g. a forgotten `server.close()` or `clearInterval()`. The trace recorded before the kill is shown below.',
+                'Program khud khatam nahi hua. Shayad **infinite loop** hai, ya koi handle (server / interval / socket) abhi bhi open hai jo loop ko zinda rakh raha hai — jaise `server.close()` ya `clearInterval()` bhool gaye. Jo trace kill se pehle record hua, wo neeche dikh raha hai.'
+              )
+          )
+        )
       )
     );
   }
@@ -161,17 +180,40 @@ export function problemBox(r, { editor, file = 'main.js', timeoutHint } = {}) {
       h(
         'div',
         { class: 'nx-problem__item' },
-        h('b', null, '✂ Trace bahut lamba ho gaya — lab ne program rok diya'),
-        h('div', { class: 'small muted' }, rich('Event limit hit hua (shayad **infinite recursion** — jaise `nextTick` ke andar `nextTick`). Shuru ka hissa dikha rahe hain.'))
+        h('b', null, L('✂ The trace got too long — the lab stopped the program', '✂ Trace bahut lamba ho gaya — lab ne program rok diya')),
+        h('div', { class: 'small muted' }, rich(L('The event limit was hit (maybe **infinite recursion** — like `nextTick` inside `nextTick`). Showing the first part.', 'Event limit hit hua (shayad **infinite recursion** — jaise `nextTick` ke andar `nextTick`). Shuru ka hissa dikha rahe hain.')))
       )
     );
   }
-  if (r.outputCapped) items.push(h('div', { class: 'nx-problem__item' }, h('b', null, '✂ Output bahut zyada'), h('div', { class: 'small muted' }, 'stdout/stderr limit cross hua, process kill kiya.')));
+  if (r.outputCapped)
+    items.push(
+      h(
+        'div',
+        { class: 'nx-problem__item' },
+        h('b', null, L('✂ Too much output', '✂ Output bahut zyada')),
+        h('div', { class: 'small muted' }, L('stdout/stderr went over the limit, so the process was killed.', 'stdout/stderr limit cross hua, process kill kiya.'))
+      )
+    );
   if (!items.length && r.exitCode && r.exitCode !== 0 && !errs.length && r.stderr) {
     items.push(h('div', { class: 'nx-problem__item' }, h('b', null, `Process exit code ${r.exitCode}`), h('pre', { class: 'nx-problem__code' }, r.stderr.slice(0, 3000))));
   }
   if (!items.length) return null;
   return h('div', { class: 'nx-problem' }, items);
+}
+
+/* ------------------------------------------------------------------ language switch helpers */
+/** true when `code` is exactly a preset's code — `presetCode` may be a bilingual { en, hi } value. */
+export function isPresetCode(code, presetCode) {
+  if (isBi(presetCode)) return code === presetCode.en || code === presetCode.hi;
+  return code === presetCode;
+}
+
+/**
+ * Code to show in the editor: the user's own edit is kept as is; null / an unmodified preset (in ANY language)
+ * becomes the preset in the CURRENT language. Used for saved code and for ctx.restore after a language switch.
+ */
+export function localizedCode(code, presetCode) {
+  return code == null || isPresetCode(code, presetCode) ? T(presetCode) : code;
 }
 
 /* ------------------------------------------------------------------ small UI bits */
@@ -205,11 +247,11 @@ export function slider({ min, max, step = 1, value, onInput, fmt = (x) => String
 export function presetSelect(presets, currentId, onPick) {
   const groups = new Map();
   for (const p of presets) {
-    const g = p.group || '';
+    const g = T(p.group) || '';
     if (!groups.has(g)) groups.set(g, []);
     groups.get(g).push(p);
   }
-  const sel = h('select', { class: 'nx-preset', title: 'Preset choose karo', onChange: (e) => onPick(e.target.value) });
+  const sel = h('select', { class: 'nx-preset', title: L('Choose a preset', 'Preset choose karo'), onChange: (e) => onPick(e.target.value) });
   for (const [g, list] of groups) {
     const parent = g ? h('optgroup', { label: g }) : sel;
     for (const p of list) parent.append(h('option', { value: p.id, selected: p.id === currentId }, p.title));
@@ -224,7 +266,7 @@ export function inferredBadge(text) {
 }
 
 /** Inspector: show details for a clicked item. */
-export function inspector({ empty = 'Kisi bhi chip / bar / row pe click karo — uski details yahan dikhengi.' } = {}) {
+export function inspector({ empty = L('Click any chip / bar / row — its details show up here.', 'Kisi bhi chip / bar / row pe click karo — uski details yahan dikhengi.') } = {}) {
   const root = h('div', { class: 'nx-inspect' });
   const api = {
     root,
@@ -236,7 +278,7 @@ export function inspector({ empty = 'Kisi bhi chip / bar / row pe click karo —
       root.replaceChildren(
         ...[
           h('div', { class: `nx-inspect__title${kind ? ` k-${kind}` : ''}` }, title),
-          rows.length ? kvTable(rows.map(([k, v]) => [k, v instanceof Node ? v : String(v ?? '—')])) : null,
+          rows.length ? kvTable(rows.map(([k, v]) => [T(k), v instanceof Node ? v : String(T(v) ?? '—')])) : null,
           note ? h('div', { class: 'nx-inspect__note' }, rich(note)) : null,
         ].filter(Boolean)
       );
@@ -318,8 +360,9 @@ export function gantt(container, opts) {
           r.addEventListener('click', () => o.onClick(seg, row));
         }
         svg.append(r);
-        if (seg.label && x1 - x0 > seg.label.length * 6.5 + 6) {
-          svg.append(s('text', { x: x0 + 5, y: y + rowH / 2 + 4, class: 'nx-seglabel' }, seg.label));
+        const segLabel = T(seg.label);
+        if (segLabel && x1 - x0 > segLabel.length * 6.5 + 6) {
+          svg.append(s('text', { x: x0 + 5, y: y + rowH / 2 + 4, class: 'nx-seglabel' }, segLabel));
         }
       }
     });
@@ -362,33 +405,34 @@ export function lineChart(container, opts) {
   function draw() {
     const W = Math.max(320, root.clientWidth || container.clientWidth || 700);
     const H = o.height || 200;
-    const L = 52;
-    const R = 12;
-    const T = 14;
-    const B = 28;
-    const pw = W - L - R;
-    const ph = H - T - B;
+    const PL = 52; // plot padding: left / right / top / bottom
+    const PR = 12;
+    const PT = 14;
+    const PB = 28;
+    const pw = W - PL - PR;
+    const ph = H - PT - PB;
     const xMax = o.xMax > 0 ? o.xMax : Math.max(1, ...o.series.flatMap((sr) => sr.points.map((p) => p[0])));
     let yMax = o.yMax;
     if (!(yMax > 0)) yMax = Math.max(1e-9, ...o.series.flatMap((sr) => sr.points.map((p) => p[1])), ...(o.hLines || []).map((l) => l.y)) * 1.1;
-    const X = (x) => L + (x / xMax) * pw;
-    const Y = (y) => T + ph - (Math.min(y, yMax) / yMax) * ph;
+    const X = (x) => PL + (x / xMax) * pw;
+    const Y = (y) => PT + ph - (Math.min(y, yMax) / yMax) * ph;
     const svg = s('svg', { width: W, height: H, viewBox: `0 0 ${W} ${H}`, class: 'nx-svg' });
     for (const b of o.bands || []) {
-      svg.append(s('rect', { x: X(b.x0), y: T, width: Math.max(1, X(b.x1) - X(b.x0)), height: ph, class: `nx-band k-${b.kind || 'stack'}` }, b.label ? s('title', null, b.label) : null));
-      if (b.label && X(b.x1) - X(b.x0) > b.label.length * 6) svg.append(s('text', { x: X(b.x0) + 4, y: T + 12, class: `nx-bandlabel k-${b.kind || 'stack'}` }, b.label));
+      const bl = T(b.label);
+      svg.append(s('rect', { x: X(b.x0), y: PT, width: Math.max(1, X(b.x1) - X(b.x0)), height: ph, class: `nx-band k-${b.kind || 'stack'}` }, bl ? s('title', null, bl) : null));
+      if (bl && X(b.x1) - X(b.x0) > bl.length * 6) svg.append(s('text', { x: X(b.x0) + 4, y: PT + 12, class: `nx-bandlabel k-${b.kind || 'stack'}` }, bl));
     }
     for (const t of niceTicks(yMax, 4)) {
-      svg.append(s('line', { x1: L, x2: W - R, y1: Y(t), y2: Y(t), class: 'nx-grid' }));
-      svg.append(s('text', { x: L - 6, y: Y(t) + 4, class: 'nx-tick', 'text-anchor': 'end' }, `${t}${o.yUnit ?? ''}`));
+      svg.append(s('line', { x1: PL, x2: W - PR, y1: Y(t), y2: Y(t), class: 'nx-grid' }));
+      svg.append(s('text', { x: PL - 6, y: Y(t) + 4, class: 'nx-tick', 'text-anchor': 'end' }, `${t}${o.yUnit ?? ''}`));
     }
     for (const t of niceTicks(xMax, Math.max(3, Math.floor(pw / 90)))) {
-      svg.append(s('text', { x: X(t), y: H - B + 16, class: 'nx-tick', 'text-anchor': 'middle' }, `${t}${o.xUnit ?? 'ms'}`));
+      svg.append(s('text', { x: X(t), y: H - PB + 16, class: 'nx-tick', 'text-anchor': 'middle' }, `${t}${o.xUnit ?? 'ms'}`));
     }
-    svg.append(s('line', { x1: L, x2: W - R, y1: T + ph, y2: T + ph, class: 'nx-axis' }));
+    svg.append(s('line', { x1: PL, x2: W - PR, y1: PT + ph, y2: PT + ph, class: 'nx-axis' }));
     for (const l of o.hLines || []) {
-      svg.append(s('line', { x1: L, x2: W - R, y1: Y(l.y), y2: Y(l.y), class: `nx-hline k-${l.kind || 'warn'}` }));
-      if (l.label) svg.append(s('text', { x: W - R - 4, y: Y(l.y) - 4, class: `nx-markerlabel k-${l.kind || 'warn'}`, 'text-anchor': 'end' }, l.label));
+      svg.append(s('line', { x1: PL, x2: W - PR, y1: Y(l.y), y2: Y(l.y), class: `nx-hline k-${l.kind || 'warn'}` }));
+      if (l.label) svg.append(s('text', { x: W - PR - 4, y: Y(l.y) - 4, class: `nx-markerlabel k-${l.kind || 'warn'}`, 'text-anchor': 'end' }, l.label));
     }
     for (const sr of o.series) {
       if (!sr.points.length) continue;
@@ -417,11 +461,11 @@ export function lineChart(container, opts) {
       }
     }
     for (const m of o.markers || []) {
-      svg.append(s('line', { x1: X(m.x), x2: X(m.x), y1: T, y2: T + ph, class: `nx-marker k-${m.kind || 'stack'}` }));
-      if (m.label) svg.append(s('text', { x: X(m.x) + 3, y: T + 10, class: `nx-markerlabel k-${m.kind || 'stack'}` }, m.label));
+      svg.append(s('line', { x1: X(m.x), x2: X(m.x), y1: PT, y2: PT + ph, class: `nx-marker k-${m.kind || 'stack'}` }));
+      if (m.label) svg.append(s('text', { x: X(m.x) + 3, y: PT + 10, class: `nx-markerlabel k-${m.kind || 'stack'}` }, m.label));
     }
-    if (o.cursor != null) svg.append(s('line', { x1: X(o.cursor), x2: X(o.cursor), y1: T, y2: T + ph, class: 'nx-cursor' }));
-    if (o.yLabel) svg.append(s('text', { x: 4, y: T + 2, class: 'nx-tick nx-ylabel' }, o.yLabel));
+    if (o.cursor != null) svg.append(s('line', { x1: X(o.cursor), x2: X(o.cursor), y1: PT, y2: PT + ph, class: 'nx-cursor' }));
+    if (o.yLabel) svg.append(s('text', { x: 4, y: PT + 2, class: 'nx-tick nx-ylabel' }, o.yLabel));
     root.replaceChildren(svg);
   }
   draw();

@@ -4,14 +4,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runNode, checkSyntax, TRACER } from '../../server/node-lab/runner.js';
+import { runNode, checkSyntax, TRACER, LabError, msg, errorText, route } from '../../server/node-lab/runner.js';
 import { traceRun, plainRun } from '../../server/node-lab/eventloop-lab.js';
-import { buildModel } from '../../public/modules/node/engine/loop-model.js';
+import { buildModel, stepSummary, both } from '../../public/modules/node/engine/loop-model.js';
+import { T, withLang } from '../../public/shared/i18n.js';
+
+// Hinglish marker words — none of them may appear in English step texts.
+const HINGLISH = /\b(hai|hain|karo|karta|karti|nahi|mein|kyunki|matlab|abhi|yahan|wala|wali|raha|rahi|gaya|gayi|dekho|chalao|pehle|toh|aur|kya|jab|sirf|bhi|lekin|isliye|hota|hoti|kuch|sab|tumhara|tumhare|hua|kiya|chala|chalega|khatam|khaali|shuru|baad|beech|saath|andar|wapas|ke|ki|ka|ko|se|ye|wo|koi|kisi)\b/i;
+const texts = (m) => m.steps.flatMap((s) => [T(s.title), T(s.text)]);
 
 const logsOf = (r) => r.events.filter((e) => e.e === 'log').map((e) => e.text);
 // generous timeouts: these run real processes and the machine may be busy (CI, other test files in parallel)
-const T = 20000;
-const trace = (code, extra = {}) => traceRun({ code, timeoutMs: T, ...extra });
+const TMO = 20000;
+const trace = (code, extra = {}) => traceRun({ code, timeoutMs: TMO, ...extra });
 const diag = (r) => `timedOut=${r.timedOut} exit=${r.exitCode} stderr=${String(r.stderr || '').slice(0, 300)}`;
 
 /** phase of the top-level callback in which a console line was printed */
@@ -49,7 +54,7 @@ test('runner: server that never closes → timeout with partial trace', async ()
 test('runner: stdout flood is capped', async () => {
   // write → wait for the write to complete → write again (a tight sync loop would just buffer in the child)
   const code = "const big = 'x'.repeat(64 * 1024) + '\\n';\n(function w() { process.stdout.write(big, w); })();";
-  const r = await runNode({ files: { 'main.js': code }, timeoutMs: T });
+  const r = await runNode({ files: { 'main.js': code }, timeoutMs: TMO });
   assert.equal(r.outputCapped, true, `timedOut=${r.timedOut} out=${r.stdout.length}`);
   assert.ok(r.stdout.length <= 300 * 1024);
 });
@@ -111,7 +116,7 @@ test('model: nextTick queue drains before promise microtasks', async () => {
   assert.equal(phaseOfLog(m, 'tick'), 'tick');
   assert.equal(phaseOfLog(m, 'promise'), 'micro');
   // right after main ends: 1 nextTick, 2 microtasks queued
-  const end = m.steps.find((s) => s.title.startsWith('main.js khatam'));
+  const end = m.steps.find((s) => T(s.title).startsWith('main.js finished'));
   assert.equal(end.q.tick.length, 1);
   assert.equal(end.q.micro.length, 2);
 });
@@ -170,7 +175,7 @@ test('tracer: runaway nextTick recursion hits the event cap and is stopped', asy
   const r = await trace('function f(){ process.nextTick(f) }\nf()', { maxEvents: 3000 });
   assert.equal(r.traceCapped, true);
   assert.equal(r.timedOut, false);
-  assert.ok(Date.now() - t0 < T);
+  assert.ok(Date.now() - t0 < TMO);
   const m = buildModel(r.events, { code: '' });
   assert.ok(m.meta.capped);
 });
@@ -178,11 +183,95 @@ test('tracer: runaway nextTick recursion hits the event cap and is stopped', asy
 test('plainRun (no tracer): I/O-callback race is deterministic', async () => {
   const code = "require('fs').readFile(__filename, () => { setTimeout(() => console.log('timeout'), 0); setImmediate(() => console.log('immediate')); });";
   for (let i = 0; i < 3; i++) {
-    const r = await plainRun({ code, timeoutMs: T });
+    const r = await plainRun({ code, timeoutMs: TMO });
     assert.deepEqual(r.lines, ['immediate', 'timeout']);
   }
 });
 
 test('tracer is not loaded in plain runs; TRACER path exists', () => {
   assert.ok(fs.existsSync(TRACER));
+});
+
+test('i18n: loop-model step texts are English by default and Hinglish with withLang("hi")', async () => {
+  const code = `const fs = require('fs');
+const net = require('net');
+let n = 0;
+function spin() { if (++n < 40) process.nextTick(spin); }
+process.nextTick(spin);
+Promise.resolve().then(() => console.log('promise'));
+queueMicrotask(() => console.log('qm'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+(async () => { await sleep(2); await Promise.all([sleep(1), null]); console.log('awaited'); })();
+setTimeout(() => console.log('timeout 0'), 0);
+setImmediate(() => console.log('immediate'));
+const never = setTimeout(() => {}, 50); clearTimeout(never);
+let k = 0; const iv = setInterval(() => { if (++k === 2) clearInterval(iv); }, 1);
+fs.readFile(__filename, () => { setImmediate(() => console.log('imm in io')); setTimeout(() => console.log('t in io'), 0); });
+const server = net.createServer((s) => { s.on('data', () => s.end('pong')); });
+server.listen(0, '127.0.0.1', () => {
+  const c = net.connect(server.address().port, '127.0.0.1', () => c.write('ping'));
+  c.on('data', () => {});
+  c.on('close', () => server.close());
+});
+process.once('beforeExit', () => setTimeout(() => console.log('extra'), 1));
+const end = Date.now() + 15; while (Date.now() < end) {}`;
+  const r = await trace(code);
+  assert.equal(r.exitCode, 0, diag(r));
+  for (const internals of [false, true]) {
+    const m = buildModel(r.events, { code, internals });
+    assert.ok(m.steps.length > 30, `steps: ${m.steps.length}`);
+    for (const t of texts(m)) assert.doesNotMatch(String(t), HINGLISH, `English step text contains Hinglish: ${t}`);
+    const hi = withLang('hi', () => texts(m).join('\n'));
+    assert.match(hi, /\b(hai|mein|chalta)\b/, 'Hinglish texts exist');
+  }
+  const m = buildModel(r.events, { code });
+  const end = m.steps.find((s) => T(s.title).startsWith('main.js finished'));
+  assert.ok(end);
+  assert.equal(T(end.title), 'main.js finished — the call stack is empty');
+  assert.equal(withLang('hi', () => T(end.title)), 'main.js khatam — call stack khaali');
+  assert.match(T(end.text), /^Now Node enters the \*\*event loop\*\*/);
+  assert.match(withLang('hi', () => T(end.text)), /^Ab Node \*\*event loop\*\* mein enter karega/);
+  // Ask-Claude context follows the language too
+  assert.match(stepSummary(m, end), /main\.js finished/);
+  assert.match(withLang('hi', () => stepSummary(m, end)), /main\.js khatam/);
+});
+
+test('i18n: uncaught error step explains in both languages', async () => {
+  const code = "setTimeout(() => {\n  const u = undefined;\n  console.log(u.name);\n}, 1);";
+  const r = await trace(code);
+  const m = buildModel(r.events, { code });
+  const err = m.steps.find((s) => s.error);
+  assert.ok(err);
+  assert.match(T(err.text), /Nobody caught it/);
+  assert.match(withLang('hi', () => T(err.text)), /Kisi ne catch nahi kiya/);
+  assert.match(T(err.text), /TypeError|Cannot read properties/, 'the real Node error message is kept as printed');
+});
+
+test('i18n: both() builds one template per language', () => {
+  const v = both((l) => l('one', 'ek') + ' / ' + l({ en: 'two', hi: 'do' }));
+  assert.deepEqual(v, { en: 'one / two', hi: 'ek / do' });
+  assert.equal(T(v), 'one / two');
+  assert.equal(withLang('hi', () => T(v)), 'ek / do');
+});
+
+test('i18n: server errors — English message by default, Hinglish for ctx.lang "hi"', async () => {
+  const e = new LabError(429, msg('The lab is busy.', 'Lab busy hai.'));
+  assert.equal(e.message, 'The lab is busy.');
+  assert.equal(e.hi, 'Lab busy hai.');
+  assert.equal(errorText(e), 'The lab is busy.');
+  assert.equal(errorText(e, 'hi'), 'Lab busy hai.');
+  assert.equal(errorText(new LabError(400, 'plain only'), 'hi'), 'plain only', 'plain messages fall back to English');
+  const rt = route('POST', '/x', () => {
+    throw new LabError(400, msg('English text', 'Hinglish text'));
+  });
+  const call = async (lang) => {
+    let out;
+    let status;
+    const res = { headersSent: false, destroyed: false, on() {} };
+    await rt.handler({ body: {}, res, lang, json: (o, s = 200) => ((out = o), (status = s)) });
+    return { out, status };
+  };
+  assert.deepEqual(await call(undefined), { out: { error: 'English text' }, status: 400 });
+  assert.deepEqual(await call('en'), { out: { error: 'English text' }, status: 400 });
+  assert.deepEqual(await call('hi'), { out: { error: 'Hinglish text' }, status: 400 });
 });

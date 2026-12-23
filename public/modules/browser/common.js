@@ -2,7 +2,7 @@
 //   createLabShell(...)  editor + presets + Run + Player + explanation + console + banners + inspector
 //   valueEl(v)           DevTools-like value pill (refs are hover-linked to heap cards)
 //   hoverLinks(root)     hovering a ref highlights every element with the same data-ref
-import { h, mount, button, select, explainBox, consoleView, kvTable, store, toast, rich, loadCss, chip, badge } from '../../shared/ui.js';
+import { h, mount, button, select, explainBox, consoleView, kvTable, store, toast, rich, loadCss, chip, badge, L, T, bi } from '../../shared/ui.js';
 import { CodeEditor } from '../../shared/editor.js';
 import { Player } from '../../shared/player.js';
 import { runTrace } from './engine/index.js';
@@ -25,7 +25,7 @@ export function valueEl(v, { long = false } = {}) {
     case 'sym':
       return h('span', { class: 'bx-v bx-v-sym' }, v.v);
     case 'tdz':
-      return h('span', { class: 'bx-v bx-v-tdz', title: 'Temporal Dead Zone: binding bana hai par initialize nahi hua — access karoge toh ReferenceError' }, '‹uninitialized›');
+      return h('span', { class: 'bx-v bx-v-tdz', title: TDZ_TITLE }, '‹uninitialized›');
     case 'hole':
       return h('span', { class: 'bx-v bx-v-kw' }, 'empty');
     case 'acc':
@@ -37,6 +37,8 @@ export function valueEl(v, { long = false } = {}) {
   }
   return h('span', { class: 'bx-v' }, String(v.v));
 }
+
+const TDZ_TITLE = bi('Temporal Dead Zone: the binding exists but is not initialized yet — accessing it throws a ReferenceError', 'Temporal Dead Zone: binding bana hai par initialize nahi hua — access karoge toh ReferenceError');
 
 /** hover any [data-ref] → highlight all elements with that ref in root */
 export function hoverLinks(root, onClickRef) {
@@ -93,7 +95,7 @@ export function referrers(step, id) {
 
 export function objectDetails(step, id, { onEnv } = {}) {
   const o = heapById(step).get(id);
-  if (!o) return h('div', { class: 'muted small' }, rich(`Object #${id} is step pe heap mein nahi hai (abhi bana nahi, ya garbage collect ho chuka).`));
+  if (!o) return h('div', { class: 'muted small' }, rich(L(`Object #${id} is not on the heap at this step (not created yet, or already garbage collected).`, `Object #${id} is step pe heap mein nahi hai (abhi bana nahi, ya garbage collect ho chuka).`)));
   const rows = o.props.map(([k, v, f]) => [k + (f === 'ne' ? ' (non-enum)' : f === 'private' ? ' (private)' : ''), valueEl(v, { long: true })]);
   const slots = [];
   if (o.proto) slots.push(['[[Prototype]]', valueEl(o.proto)]);
@@ -118,43 +120,56 @@ export function objectDetails(step, id, { onEnv } = {}) {
     { class: 'col gap-8' },
     h('div', { class: 'row center gap-8 wrap' }, h('b', null, `#${o.id} ${o.cls}`), badge(o.kind, 'heap'), o.garbage ? badge('unreachable (garbage)', 'err') : null, o.internal ? badge('internal', 'pending') : null),
     o.fn?.src ? h('pre', { class: 'bx-src' }, o.fn.src) : null,
-    rows.length ? kvTable(rows) : h('div', { class: 'faint small' }, o.kind === 'function' ? 'koi own enumerable property nahi' : '{} khaali'),
+    rows.length ? kvTable(rows) : h('div', { class: 'faint small' }, o.kind === 'function' ? L('no own enumerable properties', 'koi own enumerable property nahi') : L('{} empty', '{} khaali')),
     slots.length ? h('div', { class: 'bx-slots' }, h('div', { class: 'tiny faint' }, 'Internal slots'), kvTable(slots)) : null,
-    h('div', { class: 'tiny faint' }, refs.length ? `Referenced by: ${refs.slice(0, 8).join(', ')}` : 'Koi direct reference nahi (stack/scopes/objects se)')
+    h('div', { class: 'tiny faint' }, refs.length ? `Referenced by: ${refs.slice(0, 8).join(', ')}` : L('No direct references (from the stack/scopes/objects)', 'Koi direct reference nahi (stack/scopes/objects se)'))
   );
 }
 
 export function envDetails(step, id) {
   const e = step.envs[id];
-  if (!e) return h('div', { class: 'muted small' }, 'Environment is step pe reachable nahi hai.');
+  if (!e) return h('div', { class: 'muted small' }, L('This environment is not reachable at this step.', 'Environment is step pe reachable nahi hai.'));
   const chain = [];
   for (let x = e; x; x = step.envs[x.outer]) chain.push(x.name);
   return h(
     'div',
     { class: 'col gap-8' },
     h('div', null, h('b', null, e.name), ' ', badge(e.kind, 'stack')),
-    e.vars.length ? kvTable(e.vars.map(([n, b]) => [`${n} (${b.k})`, valueEl(b.v, { long: true })])) : h('div', { class: 'faint small' }, 'koi binding nahi'),
+    e.vars.length ? kvTable(e.vars.map(([n, b]) => [`${n} (${b.k})`, valueEl(b.v, { long: true })])) : h('div', { class: 'faint small' }, L('no bindings', 'koi binding nahi')),
     e.thisV ? kvTable([['this', valueEl(e.thisV)]]) : null,
     h('div', { class: 'tiny faint' }, `Scope chain: ${chain.join(' → ')}`)
   );
 }
 
+/* ------------------------------------------------------------------ presets (bilingual code) */
+const trimCode = (c) => String(c ?? '').replace(/^\n/, '');
+/** preset code in the current language */
+export const presetCode = (p) => trimCode(T(p.code));
+/** true if `code` equals the preset's code in ANY language (= the user did not edit it) */
+export function isPresetCode(p, code) {
+  const c = p.code;
+  const variants = c && typeof c === 'object' ? [c.en, c.hi] : [c];
+  return variants.some((v) => v != null && trimCode(v) === code);
+}
+
 /* ------------------------------------------------------------------ lab shell */
 /**
  * @param {object} o
- *  key, presets:[{id,label,code,html?,userEvents?,note?}], draw(step,i,steps,result), onResult(result),
- *  toolbar: extra nodes, runOptions(): extra runTrace options, interceptRun(result)→bool (true = handled, don't load player)
+ *  key, presets:[{id,label,code,html?,userEvents?,note?}] (label/note/code may be bilingual bi(en, hi)),
+ *  draw(step,i,steps,result), onResult(result), toolbar: extra nodes, runOptions(): extra runTrace options,
+ *  interceptRun(result)→bool (true = handled, don't load player),
+ *  restore: state from a previous lab.state() (language switch) → keeps preset, code, breakpoints
  */
 export function createLabShell(o) {
-  const presetSel = select(o.presets.map((p) => ({ value: p.id, label: p.label })), store.get(`${o.key}:preset`, o.presets[0].id), (id) => loadPreset(id), { title: 'Preset examples' });
+  const presetSel = select(o.presets.map((p) => ({ value: p.id, label: p.label })), store.get(`${o.key}:preset`, o.presets[0].id), (id) => loadPreset(id), { title: L('Preset examples', 'Preset examples') });
   presetSel.classList.add('bx-preset');
-  const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: 'Code ko record karo (Ctrl+Enter)' });
+  const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: L('Record the code (Ctrl+Enter)', 'Code ko record karo (Ctrl+Enter)') });
   const stepsSel = select([{ value: 2000, label: '2k steps' }, { value: 5000, label: '5k steps' }, { value: 15000, label: '15k steps' }], store.get(`${o.key}:max`, 5000), (v) => store.set(`${o.key}:max`, Number(v)), { title: 'Max steps (infinite-loop guard)' });
   stepsSel.classList.add('bx-small-select');
   const presetNote = h('div', { class: 'bx-preset-note small muted' });
   const banner = h('div', { class: 'bx-banner hidden' });
   const editor = new CodeEditor({ value: '', jsx: false, onRun: () => run(), maxHeight: o.editorMax || '380px', minHeight: '180px' });
-  const explain = explainBox('Preset chuno ya apna code likho, phir **▶ Run** (Ctrl+Enter) dabao. Phir ◀ ▶ se har step dekho.');
+  const explain = explainBox(L('Pick a preset or write your own code, then press **▶ Run** (Ctrl+Enter). Then use ◀ ▶ to walk through every step.', 'Preset chuno ya apna code likho, phir **▶ Run** (Ctrl+Enter) dabao. Phir ◀ ▶ se har step dekho.'));
   const consoleV = consoleView({ maxHeight: o.consoleMax || '180px' });
   let result = null;
   let preset = null;
@@ -170,7 +185,7 @@ export function createLabShell(o) {
       o.draw(step, i, steps, result);
       inspector.refresh();
     },
-    label: (s) => s.title,
+    label: (s) => T(s.title),
   });
   player.isBreak = (s) => editor.breakpoints.has(s.line) || s.debugger;
   // Workaround for shared Player scrubber: its own 'input' handler calls pause() (which resets the slider
@@ -204,7 +219,7 @@ export function createLabShell(o) {
     preset = o.presets.find((p) => p.id === id) || o.presets[0];
     store.set(`${o.key}:preset`, preset.id);
     presetSel.value = preset.id;
-    if (!keepCode) editor.setValue(preset.code.replace(/^\n/, ''));
+    if (!keepCode) editor.setValue(presetCode(preset));
     mount(presetNote, preset.note ? rich(preset.note) : '');
     o.onPreset?.(preset);
   }
@@ -222,9 +237,14 @@ export function createLabShell(o) {
         editor.clearMarks();
         if (result.syntaxError) {
           const se = result.syntaxError;
-          setBanner('err', [h('b', null, `SyntaxError: ${se.message}`), se.line ? ` (line ${se.line}${se.col != null ? `, col ${se.col + 1}` : ''})` : '', se.hint ? h('div', { class: 'small' }, rich(se.hint)) : null, h('div', { class: 'small muted' }, 'Code parse hi nahi hua, isliye kuch bhi execute nahi hua (JS engine pehle poora script parse karta hai).')]);
+          setBanner('err', [
+            h('b', null, `SyntaxError: ${se.message}`),
+            se.line ? ` (line ${se.line}${se.col != null ? `, col ${se.col + 1}` : ''})` : '',
+            se.hint ? h('div', { class: 'small' }, rich(se.hint)) : null,
+            h('div', { class: 'small muted' }, L('The code could not even be parsed, so nothing ran (a JS engine parses the whole script first).', 'Code parse hi nahi hua, isliye kuch bhi execute nahi hua (JS engine pehle poora script parse karta hai).')),
+          ]);
           if (se.line) editor.mark(se.line, 'error');
-          explain.set({ title: 'SyntaxError — parse fail', text: `Line ${se.line}: ${se.message}`, icon: '❌', kind: 'close' });
+          explain.set({ title: L('SyntaxError — parsing failed', 'SyntaxError — parse fail'), text: `Line ${se.line}: ${se.message}`, icon: '❌', kind: 'close' });
           consoleV.render([{ kind: 'error', text: `Uncaught SyntaxError: ${se.message}`, tag: se.line ? `L${se.line}` : null }]);
           player.load([]);
           o.onResult?.(result);
@@ -234,7 +254,11 @@ export function createLabShell(o) {
           setBanner('err', [h('b', null, '⚠️ Interpreter error (lab bug / unsupported feature)'), h('pre', { class: 'small' }, result.internalError.split('\n').slice(0, 3).join('\n'))]);
           console.error(result.internalError);
         } else if (result.stop) {
-          setBanner('warn', [h('b', null, '⛔ Simulation roka gaya: '), rich(result.stop.message), h('div', { class: 'small muted' }, 'Jo steps record hue woh neeche replay ho sakte hain.')]);
+          setBanner('warn', [
+            h('b', null, L('⛔ Simulation stopped: ', '⛔ Simulation roka gaya: ')),
+            rich(result.stop.message),
+            h('div', { class: 'small muted' }, L('The steps recorded so far can still be replayed below.', 'Jo steps record hue woh neeche replay ho sakte hain.')),
+          ]);
         }
         const startAt = extra.startAt ?? 0;
         o.onResult?.(result);
@@ -261,14 +285,14 @@ export function createLabShell(o) {
     },
     refresh() {
       if (!sel || !current) {
-        mount(inspBody, h('div', { class: 'faint small' }, rich('Kisi bhi **stack frame, scope, heap object, queue item ya timer** pe click karo — uski poori detail yahan dikhegi (current step ke hisaab se).')));
+        mount(inspBody, h('div', { class: 'faint small' }, rich(L('Click any **stack frame, scope, heap object, queue item or timer** — its full details show up here (for the current step).', 'Kisi bhi **stack frame, scope, heap object, queue item ya timer** pe click karo — uski poori detail yahan dikhegi (current step ke hisaab se).'))));
         return;
       }
       let node;
       if (sel.type === 'obj') node = objectDetails(current, sel.id, { onEnv: (id) => this.show({ type: 'env', id }) });
       else if (sel.type === 'env') node = envDetails(current, sel.id);
       else if (o.inspect) node = o.inspect(sel, current);
-      mount(inspBody, h('div', { class: 'row between center' }, h('span', { class: 'tiny faint' }, `step ${currentIndex + 1}`), button('✕', () => this.show(null), { small: true, icon: true, variant: 'ghost', title: 'Clear' })), node || h('div', { class: 'faint' }, 'Is step pe nahi mila.'));
+      mount(inspBody, h('div', { class: 'row between center' }, h('span', { class: 'tiny faint' }, `step ${currentIndex + 1}`), button('✕', () => this.show(null), { small: true, icon: true, variant: 'ghost', title: 'Clear' })), node || h('div', { class: 'faint' }, L('Not found at this step.', 'Is step pe nahi mila.')));
     },
   };
   const onRef = (ref) => {
@@ -279,16 +303,26 @@ export function createLabShell(o) {
   const resetBtn = button('↺', () => {
     loadPreset(preset.id);
     store.del(`${o.key}:code:${preset.id}`);
-    toast('Preset ka original code wapas aa gaya', 'ok');
-  }, { small: true, icon: true, variant: 'ghost', title: 'Reset: preset ka original code wapas lao' });
+    toast(L("The preset's original code is back", 'Preset ka original code wapas aa gaya'), 'ok');
+  }, { small: true, icon: true, variant: 'ghost', title: L("Reset: bring back the preset's original code", 'Reset: preset ka original code wapas lao') });
   const toolbar = h('div', { class: 'bx-toolbar' }, presetSel, runBtn, ...(o.toolbar || []), h('span', { class: 'grow' }), resetBtn, stepsSel);
   const left = h('div', { class: 'col gap-8 bx-left' }, toolbar, presetNote, banner, editor.root, player.root, explain.root);
 
-  // initial preset (restore last edited code for it)
-  const initial = store.get(`${o.key}:preset`, o.presets[0].id);
+  // initial preset: after a language switch use the previous instance's state, else the last edited code
+  const r = o.restore;
+  const initial = r?.preset ?? store.get(`${o.key}:preset`, o.presets[0].id);
   loadPreset(o.presets.some((p) => p.id === initial) ? initial : o.presets[0].id);
-  const saved = store.get(`${o.key}:code:${preset.id}`, null);
-  if (saved && saved !== preset.code.replace(/^\n/, '')) editor.setValue(saved);
+  if (r && r.preset === preset.id) {
+    // edited code is kept as-is; an untouched preset is loaded in the new language (comments/strings translated)
+    if (r.modified && typeof r.code === 'string') editor.setValue(r.code);
+    if (Array.isArray(r.breakpoints)) {
+      editor.breakpoints = new Set(r.breakpoints.filter((n) => Number.isInteger(n)));
+      editor.setValue(editor.getValue()); // re-render the gutter
+    }
+  } else {
+    const saved = store.get(`${o.key}:code:${preset.id}`, null);
+    if (saved && !isPresetCode(preset, saved)) editor.setValue(saved);
+  }
 
   return {
     left,
@@ -313,6 +347,11 @@ export function createLabShell(o) {
     get preset() {
       return preset;
     },
+    /** JSON-able state for a language switch (see docs/ARCHITECTURE.md "Language switch") */
+    state() {
+      const code = editor.getValue();
+      return { preset: preset?.id, code, modified: !(preset && isPresetCode(preset, code)), step: currentIndex, breakpoints: [...editor.breakpoints] };
+    },
     addCleanup(fn) {
       listeners.push(fn);
     },
@@ -324,18 +363,18 @@ export function createLabShell(o) {
     context(extra = '') {
       const s = current;
       const code = editor.getValue();
-      let t = `Preset: ${preset?.label || 'custom'}\n\nCode:\n\`\`\`js\n${code}\n\`\`\`\n`;
+      let t = `Preset: ${T(preset?.label) || 'custom'}\n\nCode:\n\`\`\`js\n${code}\n\`\`\`\n`;
       if (result?.syntaxError) t += `\nSyntaxError: ${result.syntaxError.message} (line ${result.syntaxError.line})\n`;
       if (s) {
-        t += `\nCurrent step ${currentIndex + 1}/${result.steps.length} (line ${s.line ?? '-'}, phase: ${s.phase}, virtual time ${fmtMs(s.time)}):\n${s.title}\n${s.text.replace(/\*\*/g, '')}\n`;
+        t += `\nCurrent step ${currentIndex + 1}/${result.steps.length} (line ${s.line ?? '-'}, phase: ${s.phase}, virtual time ${fmtMs(s.time)}):\n${T(s.title)}\n${String(T(s.text)).replace(/\*\*/g, '')}\n`;
         t += `\nCall stack (top first): ${s.stack.length ? [...s.stack].reverse().map((f) => `${f.name}${f.line ? `@L${f.line}` : ''}`).join(' ← ') : '(empty)'}\n`;
         t += `Task queue: ${s.tasks.map((x) => x.label).join(' | ') || '(empty)'}\n`;
         t += `Microtask queue: ${s.microtasks.map((x) => x.label).join(' | ') || '(empty)'}\n`;
         if (s.timers.length) t += `Timers (Web APIs): ${s.timers.map((x) => `#${x.id} ${x.type} ${x.delay}ms fires@${fmtMs(x.fireAt)}`).join(', ')}\n`;
-        const out = result.console.slice(0, s.consoleLen).map((l) => `[${l.kind}] ${l.text}`);
+        const out = result.console.slice(0, s.consoleLen).map((l) => `[${l.kind}] ${T(l.text)}`);
         t += `Console so far:\n${out.join('\n') || '(nothing)'}\n`;
       }
-      if (result?.stop) t += `\nSimulation stopped: ${result.stop.message}\n`;
+      if (result?.stop) t += `\nSimulation stopped: ${String(T(result.stop.message)).replace(/\*\*/g, '')}\n`;
       return t + (extra ? `\n${extra}` : '');
     },
   };

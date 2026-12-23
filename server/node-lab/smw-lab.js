@@ -4,7 +4,7 @@
 //   modules → experiments/modules-trace.cjs (wraps Module._load/_resolveFilename/_compile; user project = files)
 //   workers → experiments/workers.cjs       (harness entry; user CPU work function = work.js)
 import path from 'node:path';
-import { runNode, checkSyntax, clientSignal, route, v, CAPTURE, EXPERIMENTS, LabError } from './runner.js';
+import { runNode, checkSyntax, clientSignal, route, v, CAPTURE, EXPERIMENTS, LabError, msg } from './runner.js';
 
 const STREAMS_TRACE = path.join(EXPERIMENTS, 'streams-trace.cjs');
 const MODULES_TRACE = path.join(EXPERIMENTS, 'modules-trace.cjs');
@@ -40,13 +40,13 @@ const MOD_FILE_RE = /^(?:[a-z0-9_][\w-]{0,30}\.(?:js|cjs|json)|node_modules\/[a-
 
 export async function runModules(body, signal) {
   const files = body.files;
-  if (!files || typeof files !== 'object' || Array.isArray(files)) throw new LabError(400, 'files must be an object { "index.js": "…" }');
+  if (!files || typeof files !== 'object' || Array.isArray(files)) throw new LabError(400, msg('files must be an object { "index.js": "…" }', 'files ek object hona chahiye { "index.js": "…" }'));
   const names = Object.keys(files);
-  if (names.length < 1 || names.length > 6) throw new LabError(400, 'Project mein 1–6 files honi chahiye');
-  if (!names.includes('index.js')) throw new LabError(400, 'index.js (entry file) zaroori hai');
+  if (names.length < 1 || names.length > 6) throw new LabError(400, msg('The project must have 1–6 files', 'Project mein 1–6 files honi chahiye'));
+  if (!names.includes('index.js')) throw new LabError(400, msg('index.js (the entry file) is required', 'index.js (entry file) zaroori hai'));
   for (const n of names) {
-    if (!MOD_FILE_RE.test(n)) throw new LabError(400, `File name allowed nahi: ${n} (e.g. a.js, utils.js, data.json, node_modules/pkg/index.js)`);
-    if (n === 'package.json') throw new LabError(400, 'Root package.json allowed nahi (lab project CommonJS hi rehna chahiye)');
+    if (!MOD_FILE_RE.test(n)) throw new LabError(400, msg(`File name not allowed: ${n} (e.g. a.js, utils.js, data.json, node_modules/pkg/index.js)`, `File name allowed nahi: ${n} (e.g. a.js, utils.js, data.json, node_modules/pkg/index.js)`));
+    if (n === 'package.json') throw new LabError(400, msg('A root package.json is not allowed (the lab project must stay CommonJS)', 'Root package.json allowed nahi (lab project CommonJS hi rehna chahiye)'));
     v.str(files[n], `files[${n}]`, { max: MAX_CODE });
   }
   for (const n of names) {

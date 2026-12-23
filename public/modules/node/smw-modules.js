@@ -1,16 +1,54 @@
 // Modules tab — a mini CommonJS project executed in real Node, with Module._load / _resolveFilename /
 // _compile instrumented (server/node-lab/experiments/modules-trace.cjs). Replay: require chain, cache, graph.
-import { h, s, panel, chip, renderKeyed, explainBox, consoleView, button, store, rich } from '../../shared/ui.js';
+import { h, s, panel, chip, renderKeyed, explainBox, consoleView, button, store, rich, L, T, bi } from '../../shared/ui.js';
 import { CodeEditor } from '../../shared/editor.js';
 import { Player } from '../../shared/player.js';
-import { fmtMs, runController, statusLine, problemBox, presetSelect, inferredBadge, inspector } from './common.js';
+import { fmtMs, runController, statusLine, problemBox, presetSelect, inferredBadge, inspector, localizedCode } from './common.js';
 import { buildModuleModel } from './smw-model.js';
 import { MODULE_PRESETS } from './smw-presets.js';
 
 const MAX_FILES = 5;
 const NAME_RE = /^[a-z0-9_][\w-]{0,30}\.(js|json)$/i;
 
-export const MODULES_THEORY = `
+export const MODULES_THEORY = bi(`
+<h4>CommonJS: what happens inside <code>require()</code></h4>
+<pre>
+require('./a')  ─▶  Module._load(request, parent)
+                     1. RESOLVE   './a' ─▶ /abs/path/a.js     (Module._resolveFilename)
+                     2. CACHE?    is Module._cache[filename] there? ─▶ yes: return module.exports right away  ♻
+                     3. CREATE    new Module() ─▶ put it in the cache FIRST (loaded = false)
+                     4. LOAD      .js  ─▶ build the wrapper function and EXECUTE it (synchronously!)
+                                  .json ─▶ JSON.parse     .node ─▶ native addon
+                     5. loaded = true, return module.exports
+</pre>
+<h4>Module wrapper</h4>
+<p>Node wraps your file's code in a function and runs it (today Node does this with <code>vm.compileFunction</code>, but the text is still available in <code>require('module').wrapper</code>):</p>
+<pre>(function (exports, require, module, __filename, __dirname) {
+  // your code — that is why variables are "module-scoped", not global
+});</pre>
+<p><code>exports</code> starts out as an <b>alias</b> of <code>module.exports</code>. <code>require()</code> always returns <b><code>module.exports</code></b> — that is why <code>exports = …</code> (reassigning) does not work, only <code>exports.x = …</code> does.</p>
+<h4>Resolution algorithm (short)</h4>
+<ul>
+<li><b>Core module</b> (<code>fs</code>, <code>node:path</code>) → always built in, the disk is never checked.</li>
+<li><b>Relative/absolute</b> (<code>./x</code>, <code>../x</code>, <code>/x</code>) → the exact file, then <code>.js</code>, <code>.json</code>, <code>.node</code>, then, if it is a folder, <code>package.json "main"</code> / <code>index.js</code>.</li>
+<li><b>Bare name</b> (<code>lodash</code>) → <code>./node_modules/lodash</code>, then <code>../node_modules/lodash</code>, … up to the root (every parent folder).</li>
+</ul>
+<h4>Cache &amp; cycles</h4>
+<ul>
+<li>Every file is executed <b>only once</b>; later <code>require</code> calls return the same object from the cache (a singleton). Key = the resolved absolute filename (<code>require.cache</code>).</li>
+<li><b>Circular</b>: A → B → A. When B asks for A, A is in the cache but with <code>loaded: false</code> → B gets A's <b>half-built</b> <code>module.exports</code> (whatever was set up to that moment). If A later does <code>module.exports = a new object</code>, B keeps the old one (bug!). Fix: add properties (<code>exports.x =</code>), or move the require into a function (lazy).</li>
+<li>If an error is thrown during loading → Node <b>removes</b> that module from the cache.</li>
+</ul>
+<h4>ES Modules (import/export) — a different model</h4>
+<table><tr><th></th><th>CommonJS</th><th>ESM</th></tr>
+<tr><td>Loading</td><td>synchronous, while the code runs (runtime)</td><td>3 phases: <b>parse/fetch</b> (the whole graph) → <b>link</b> (bind imports ↔ exports) → <b>evaluate</b> (post-order)</td></tr>
+<tr><td>Exports</td><td><b>value copy</b> / object reference — whatever <code>module.exports</code> was</td><td><b>live bindings</b> — if the exporter's variable changes, the importer sees the new value</td></tr>
+<tr><td>Cycles</td><td>a half-built exports object</td><td>bindings already linked; access before init → <code>ReferenceError</code> (TDZ)</td></tr>
+<tr><td>Top-level await</td><td>❌</td><td>✅ (evaluating the graph becomes async)</td></tr>
+<tr><td><code>this</code> / wrapper vars</td><td><code>module.exports</code>, <code>__dirname</code> available</td><td><code>undefined</code>; <code>import.meta.url</code> / <code>import.meta.dirname</code> (v20.11+)</td></tr></table>
+<p><b>Why doesn't this lab trace ESM?</b> The <code>module.register()</code> hooks (<code>resolve</code>/<code>load</code>) for customizing the ESM loader arrived in v20.6 and v18.19, and in Node 20+ these hooks run on a <b>separate loader thread</b>. They have no hook for the <b>evaluate</b> phase — so "which file executed when, and what was the partial state" simply cannot be seen; and on Node 18.0–18.18 the API does not exist at all. So a truthful trace is only possible for CommonJS (where <code>Module._load</code> is a normal JS function). That is why all files here are <b>CommonJS</b> (<code>"type": "commonjs"</code> at the root of the lab project).</p>
+<h4>What this lab records</h4>
+<p>A preload script wraps the real <code>Module._load</code>, <code>Module._resolveFilename</code>, <code>Module.prototype._compile</code> and the <code>.json</code> loader — arguments, return value, <code>module.loaded</code> and a snapshot of the <code>module.exports</code> keys at that moment. Things like "resolve was skipped (relativeResolveCache)" are inferred from a resolve event <b>not</b> happening.</p>`, `
 <h4>CommonJS: <code>require()</code> ke andar kya hota hai</h4>
 <pre>
 require('./a')  ─▶  Module._load(request, parent)
@@ -48,24 +86,37 @@ require('./a')  ─▶  Module._load(request, parent)
 <tr><td><code>this</code> / wrapper vars</td><td><code>module.exports</code>, <code>__dirname</code> available</td><td><code>undefined</code>; <code>import.meta.url</code> / <code>import.meta.dirname</code> (v20.11+)</td></tr></table>
 <p><b>Ye lab ESM trace kyun nahi karta?</b> ESM loader customization ke liye <code>module.register()</code> hooks (<code>resolve</code>/<code>load</code>) v20.6 aur v18.19 mein aaye, aur Node 20+ mein ye hooks <b>alag loader thread</b> pe chalte hain. Inme <b>evaluate</b> phase ka koi hook nahi hai — "kaunsi file kab execute hui, partial state kya thi" wo dekh hi nahi sakte; aur Node 18.0–18.18 pe ye API hai hi nahi. Isliye truthful trace sirf CommonJS ka (jahan <code>Module._load</code> ek normal JS function hai). Isliye yahan saari files <b>CommonJS</b> hain (lab project ke root pe <code>"type": "commonjs"</code>).</p>
 <h4>Ye lab kya record karta hai</h4>
-<p>Preload script asli <code>Module._load</code>, <code>Module._resolveFilename</code>, <code>Module.prototype._compile</code> aur <code>.json</code> loader ko wrap karta hai — arguments, return value, <code>module.loaded</code> aur us moment ke <code>module.exports</code> keys ka snapshot. "Resolve skip hua (relativeResolveCache)" jaisi baatein resolve event ke <b>na hone</b> se inferred hain.</p>`;
+<p>Preload script asli <code>Module._load</code>, <code>Module._resolveFilename</code>, <code>Module.prototype._compile</code> aur <code>.json</code> loader ko wrap karta hai — arguments, return value, <code>module.loaded</code> aur us moment ke <code>module.exports</code> keys ka snapshot. "Resolve skip hua (relativeResolveCache)" jaisi baatein resolve event ke <b>na hone</b> se inferred hain.</p>`);
 
-export function createModulesTab() {
-  const saved = store.get('nx-smw-modules', null);
+/** Files of a preset in the current language. */
+const presetFiles = (preset) => Object.fromEntries(Object.entries(preset.files).map(([n, c]) => [n, T(c)]));
+/** Saved / restored files: unmodified preset files are shown in the current language, edits are kept. */
+function localizedFiles(files, preset) {
+  return Object.fromEntries(Object.entries(files).map(([n, c]) => [n, preset.files[n] != null ? localizedCode(c, preset.files[n]) : c]));
+}
+
+/** @param {object} [restore] state from getState() (language switch) — restores files, trace and step without re-running */
+export function createModulesTab(restore) {
+  const saved = restore || store.get('nx-smw-modules', null);
   let preset = MODULE_PRESETS.find((p) => p.id === saved?.preset) || MODULE_PRESETS[0];
-  let files = saved?.files && saved.files['index.js'] != null ? { ...saved.files } : { ...preset.files };
-  let active = 'index.js';
+  let files = saved?.files && saved.files['index.js'] != null ? localizedFiles(saved.files, preset) : presetFiles(preset);
+  let active = restore?.active && files[restore.active] != null ? restore.active : 'index.js';
   let model = null;
   let lastResult = null;
   let currentStep = null;
   const editors = new Map();
   const rc = runController();
   const status = statusLine();
-  const explain = explainBox('Preset choose karo ya files edit karo, phir **▶ Run**. Har `require()` — resolve, cache check, wrapper execute, exports return — step-by-step dikhega.');
+  const explain = explainBox(
+    L(
+      'Pick a preset or edit the files, then **▶ Run**. Every `require()` — resolve, cache check, wrapper execute, exports return — is shown step by step.',
+      'Preset choose karo ya files edit karo, phir **▶ Run**. Har `require()` — resolve, cache check, wrapper execute, exports return — step-by-step dikhega.'
+    )
+  );
   const con = consoleView({ maxHeight: '170px' });
-  const insp = inspector({ empty: 'Graph node / stack frame / cache entry pe click karo.' });
+  const insp = inspector({ empty: L('Click a graph node / stack frame / cache entry.', 'Graph node / stack frame / cache entry pe click karo.') });
   const problemHost = h('div');
-  const player = new Player({ onStep: (st) => draw(st), label: (st) => st.title });
+  const player = new Player({ onStep: (st) => draw(st), label: (st) => T(st.title) });
   player.isBreak = (st) => st.file != null && st.line != null && !!editors.get(st.file)?.breakpoints.has(st.line);
 
   const fileBar = h('div', { class: 'nx-smw-files' });
@@ -86,7 +137,7 @@ export function createModulesTab() {
     renderFiles();
   }
   function renderFiles(execFile) {
-    const nameInput = h('input', { type: 'text', placeholder: 'new.js', title: 'naam.js ya naam.json' });
+    const nameInput = h('input', { type: 'text', placeholder: 'new.js', title: L('name.js or name.json', 'naam.js ya naam.json') });
     const add = () => {
       const n = nameInput.value.trim();
       if (!NAME_RE.test(n)) return (nameInput.style.borderColor = 'var(--err)');
@@ -102,13 +153,13 @@ export function createModulesTab() {
       ...[...editors.keys()].map((n) =>
         h(
           'button',
-          { type: 'button', class: `nx-smw-file${n === active ? ' is-active' : ''}${n === execFile ? ' is-exec' : ''}`, onClick: () => switchTo(n), title: n === execFile ? 'abhi ye file execute ho rahi hai' : n },
+          { type: 'button', class: `nx-smw-file${n === active ? ' is-active' : ''}${n === execFile ? ' is-exec' : ''}`, onClick: () => switchTo(n), title: n === execFile ? L('this file is executing right now', 'abhi ye file execute ho rahi hai') : n },
           h('span', { class: `nx-smw-file__dot k-${n.endsWith('.json') ? 'io' : n.startsWith('node_modules/') ? 'webapi' : 'stack'}` }),
           n,
           n !== 'index.js'
             ? h('span', {
                 class: 'nx-smw-file__x',
-                title: 'file hatao',
+                title: L('remove the file', 'file hatao'),
                 onClick: (e) => {
                   e.stopPropagation();
                   editors.delete(n);
@@ -134,7 +185,7 @@ export function createModulesTab() {
 
   const presetEl = presetSelect(MODULE_PRESETS, preset.id, (id) => {
     preset = MODULE_PRESETS.find((p) => p.id === id) || MODULE_PRESETS[0];
-    files = { ...preset.files };
+    files = presetFiles(preset);
     active = 'index.js';
     makeEditors();
     persist();
@@ -142,7 +193,7 @@ export function createModulesTab() {
   });
   const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: 'Ctrl+Enter' });
   const resetBtn = button('↺ Reset preset', () => {
-    files = { ...preset.files };
+    files = presetFiles(preset);
     makeEditors();
     persist();
   }, { small: true, variant: 'ghost' });
@@ -150,18 +201,37 @@ export function createModulesTab() {
   /* ---------- right side */
   const graphHost = h('div', { class: 'nx-smw-graph' });
   const stackEl = h('div', { class: 'nx-smw-stack' });
-  const cacheEl = h('div', { class: 'lane nx-smw-cache', 'data-empty': 'require.cache khaali' });
+  const cacheEl = h('div', { class: 'lane nx-smw-cache', 'data-empty': L('require.cache is empty', 'require.cache khaali') });
   const expEl = h('div');
   const wrapEl = h('div');
-  const graphPanel = panel({ title: 'Module graph', kind: 'io', help: 'Nodes = files, arrows = `require()` calls. **Solid** = pehli baar load (execute), **dashed hara** = cache hit, **laal dotted** = circular (partial exports), **grey** = core module. Neela glow = abhi execute ho rahi file.' });
+  const graphPanel = panel({
+    title: 'Module graph',
+    kind: 'io',
+    help: L(
+      'Nodes = files, arrows = `require()` calls. **Solid** = first load (execute), **dashed green** = cache hit, **red dotted** = circular (partial exports), **grey** = core module. Blue glow = the file executing right now.',
+      'Nodes = files, arrows = `require()` calls. **Solid** = pehli baar load (execute), **dashed hara** = cache hit, **laal dotted** = circular (partial exports), **grey** = core module. Neela glow = abhi execute ho rahi file.'
+    ),
+  });
   graphPanel.body.append(graphHost);
-  const stackPanel = panel({ title: 'require() chain (call stack)', kind: 'stack', help: '`require` synchronous hai: har nested require pe parent file wahi ruki rehti hai. Upar = abhi chal raha.' });
+  const stackPanel = panel({
+    title: 'require() chain (call stack)',
+    kind: 'stack',
+    help: L('`require` is synchronous: on every nested require the parent file stays paused right there. Top = running now.', '`require` synchronous hai: har nested require pe parent file wahi ruki rehti hai. Upar = abhi chal raha.'),
+  });
   stackPanel.body.append(stackEl);
-  const cachePanel = panel({ title: 'require.cache (Module._cache)', kind: 'heap', help: 'Module execute hone se **pehle** hi cache mein aa jaata hai (`loaded: false`). Isi se cycles infinite loop nahi bante.' });
+  const cachePanel = panel({
+    title: 'require.cache (Module._cache)',
+    kind: 'heap',
+    help: L('A module enters the cache **before** it executes (`loaded: false`). That is why cycles do not become infinite loops.', 'Module execute hone se **pehle** hi cache mein aa jaata hai (`loaded: false`). Isi se cycles infinite loop nahi bante.'),
+  });
   cachePanel.body.append(cacheEl);
   const expPanel = panel({ title: 'module.exports at this step', kind: 'micro' });
   expPanel.body.append(expEl);
-  const wrapPanel = panel({ title: 'Module wrapper', kind: 'webapi', help: 'Node har CommonJS file ko is function mein lapet ke chalata hai. Text = `require("module").wrapper` (asli Node se).' });
+  const wrapPanel = panel({
+    title: 'Module wrapper',
+    kind: 'webapi',
+    help: L('Node wraps every CommonJS file in this function and runs it. Text = `require("module").wrapper` (from real Node).', 'Node har CommonJS file ko is function mein lapet ke chalata hai. Text = `require("module").wrapper` (asli Node se).'),
+  });
   wrapPanel.body.append(wrapEl);
   const inspPanel = panel({ title: 'Inspector', kind: 'heap' });
   inspPanel.body.append(insp.root);
@@ -171,7 +241,7 @@ export function createModulesTab() {
   const root = h(
     'div',
     { class: 'nx-stack' },
-    h('details', { class: 'theory nx-smw-theory' }, h('summary', null, '📘 Samjho — CommonJS require(), cache, cycles & ESM'), h('div', { class: 'theory__body', html: MODULES_THEORY })),
+    h('details', { class: 'theory nx-smw-theory' }, h('summary', null, L('📘 Theory — CommonJS require(), cache, cycles & ESM', '📘 Samjho — CommonJS require(), cache, cycles & ESM')), h('div', { class: 'theory__body', html: MODULES_THEORY })),
     h(
       'div',
       { class: 'lab' },
@@ -186,30 +256,42 @@ export function createModulesTab() {
     for (const ed of editors.values()) ed.clearMarks();
     problemHost.replaceChildren();
     runBtn.disabled = true;
-    status.running('Real Node mein project chal raha hai (node index.js)…');
+    status.running(L('The project is running in real Node (node index.js)…', 'Real Node mein project chal raha hai (node index.js)…'));
     try {
       const r = await rc.call('/api/node/modules/run', { files: collect() });
       if (!r) return;
-      lastResult = r;
-      const errFile = r.syntaxError?.file || r.events?.find((e) => e.e === 'err')?.frames?.[0]?.f || 'index.js';
-      if (editors.has(errFile) && (r.syntaxError || r.events?.some((e) => e.e === 'err'))) switchTo(errFile);
-      const pb = problemBox(r, { editor: editors.get(errFile), file: errFile });
-      if (pb) problemHost.append(pb);
-      model = buildModuleModel(r.events || []);
-      con.clear();
-      player.load(model.steps);
-      if (!model.steps.length) {
-        con.render(model.logs);
-        explain.set({ title: 'Kuch record nahi hua', text: r.syntaxError ? `${r.syntaxError.file}: syntax error — fix karke phir Run karo.` : 'Program shuru hi nahi hua?', icon: '🤔' });
-        drawGraph(null);
-      }
-      if (r.syntaxError) status.error(`Syntax error in ${r.syntaxError.file}`);
-      else status.ok(`Done in **${fmtMs(r.durationMs)}** (Node ${r.node}) · ${model.steps.length} steps · execution order: ${model.order.join(' → ') || '—'}`);
+      showResult(r, 0);
     } catch (err) {
       status.error(`Run failed: ${err.message}`);
     } finally {
       runBtn.disabled = false;
     }
+  }
+
+  /** Show a raw server result (fresh run, or kept across a language switch — no re-run). */
+  function showResult(r, at = 0) {
+    lastResult = r;
+    problemHost.replaceChildren();
+    const errFile = r.syntaxError?.file || r.events?.find((e) => e.e === 'err')?.frames?.[0]?.f || 'index.js';
+    if (editors.has(errFile) && (r.syntaxError || r.events?.some((e) => e.e === 'err'))) switchTo(errFile);
+    const pb = problemBox(r, { editor: editors.get(errFile), file: errFile });
+    if (pb) problemHost.append(pb);
+    model = buildModuleModel(r.events || []);
+    con.clear();
+    player.load(model.steps, { startAt: Math.max(0, at) });
+    if (!model.steps.length) {
+      con.render(model.logs);
+      explain.set({
+        title: L('Nothing was recorded', 'Kuch record nahi hua'),
+        text: r.syntaxError
+          ? L(`${r.syntaxError.file}: syntax error — fix it and Run again.`, `${r.syntaxError.file}: syntax error — fix karke phir Run karo.`)
+          : L('Did the program even start?', 'Program shuru hi nahi hua?'),
+        icon: '🤔',
+      });
+      drawGraph(null);
+    }
+    if (r.syntaxError) status.error(`Syntax error in ${r.syntaxError.file}`);
+    else status.ok(`Done in **${fmtMs(r.durationMs)}** (Node ${r.node}) · ${model.steps.length} steps · execution order: ${model.order.join(' → ') || '—'}`);
   }
 
   /* ---------- draw */
@@ -236,12 +318,12 @@ export function createModulesTab() {
         'div',
         { class: `nx-smw-frame k-${kind}${top ? ' is-top' : ''}`, 'data-key': `f${f.id}` },
         f.from ? `${f.from}:${f.l ?? '?'}  require('${f.req}')` : `node ${f.req}  (main)`,
-        h('small', null, f.to ? `${f.phase === 'exec' ? '▶ executing' : '… resolving'} ${f.to}${top ? '' : '  — ruka hua, andar wala require pending'}` : '… resolving')
+        h('small', null, f.to ? `${f.phase === 'exec' ? '▶ executing' : '… resolving'} ${f.to}${top ? '' : L('  — paused, the inner require is pending', '  — ruka hua, andar wala require pending')}` : '… resolving')
       );
     });
     const old = new Set([...stackEl.children].map((c) => c.dataset.key));
     for (const f of frames) if (!old.has(f.dataset.key)) f.classList.add('enter');
-    stackEl.replaceChildren(...(frames.length ? frames : [h('div', { class: 'nx-empty' }, 'koi require active nahi')]));
+    stackEl.replaceChildren(...(frames.length ? frames : [h('div', { class: 'nx-empty' }, L('no require is active', 'koi require active nahi'))]));
   }
 
   function drawCache(st) {
@@ -251,7 +333,7 @@ export function createModulesTab() {
   }
 
   function expView(exp, partial) {
-    if (!exp) return h('div', { class: 'nx-empty' }, 'Is step pe koi exports snapshot nahi.');
+    if (!exp) return h('div', { class: 'nx-empty' }, L('No exports snapshot at this step.', 'Is step pe koi exports snapshot nahi.'));
     const body = h('div', { class: `nx-smw-exp${partial ? ' is-partial' : ''}` });
     if (exp.type === 'object' || exp.type === 'function') {
       if (exp.type === 'function') body.append(h('div', null, `ƒ ${exp.fn}`));
@@ -267,21 +349,36 @@ export function createModulesTab() {
     let exp = ex.exp;
     let of = ex.expOf;
     if (!exp && st.snap.executing) {
-      const f = model.files.find((x) => x.name === st.snap.executing);
       of = st.snap.executing;
       exp = null;
-      expEl.replaceChildren(h('div', { class: 'nx-note' }, rich(`\`${of}\` abhi execute ho rahi hai — iska \`module.exports\` ban raha hai. Final value file khatam hone pe dikhegi${f?.exp ? '' : ''}.`)));
+      expEl.replaceChildren(
+        h(
+          'div',
+          { class: 'nx-note' },
+          rich(L(`\`${of}\` is executing right now — its \`module.exports\` is being built. The final value shows up when the file finishes.`, `\`${of}\` abhi execute ho rahi hai — iska \`module.exports\` ban raha hai. Final value file khatam hone pe dikhegi.`))
+        )
+      );
       return;
     }
-    const partial = st.title.startsWith('CIRCULAR');
-    expEl.replaceChildren(of ? h('div', { class: 'nx-sub' }, `require() ne return kiya — ${of}`, partial ? inferredBadge('Snapshot exactly us moment ka hai jab cyclic require return hua (asli object ke keys).') : null) : null, expView(exp, partial));
+    const partial = !!st.partial;
+    expEl.replaceChildren(
+      of
+        ? h(
+            'div',
+            { class: 'nx-sub' },
+            L(`require() returned — ${of}`, `require() ne return kiya — ${of}`),
+            partial ? inferredBadge(L('The snapshot is from exactly the moment the cyclic require returned (keys of the real object).', 'Snapshot exactly us moment ka hai jab cyclic require return hua (asli object ke keys).')) : null
+          )
+        : null,
+      expView(exp, partial)
+    );
   }
 
   function drawWrapper(st) {
     const f = st.extra?.wrapFile || st.snap.executing;
     const w = model?.wrapper || ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
     if (!f || !editors.has(f) || f.endsWith('.json')) {
-      wrapEl.replaceChildren(h('pre', { class: 'nx-smw-wrap' }, h('span', { class: 'w-wrap' }, w[0]), h('span', { class: 'w-dim' }, '/* file ka code */'), h('span', { class: 'w-wrap' }, w[1])));
+      wrapEl.replaceChildren(h('pre', { class: 'nx-smw-wrap' }, h('span', { class: 'w-wrap' }, w[0]), h('span', { class: 'w-dim' }, L("/* the file's code */", '/* file ka code */')), h('span', { class: 'w-wrap' }, w[1])));
       return;
     }
     const code = editors.get(f).getValue().replace(/\s+$/, '');
@@ -427,24 +524,52 @@ export function createModulesTab() {
         ['times required', String(f?.timesRequired ?? 0)],
         ['final module.exports', f?.exp ? expView(f.exp) : '—'],
       ],
-      f?.partialSeen ? 'Is file ko kisi ne **adha-load** (circular) state mein require kiya tha — us waqt ke exports aur final exports alag ho sakte hain.' : f?.replaced ? '`module.exports` ko naye object se **replace** kiya gaya tha.' : null,
+      f?.partialSeen
+        ? L(
+            'Someone required this file while it was **half-loaded** (circular) — the exports at that moment and the final exports can differ.',
+            'Is file ko kisi ne **adha-load** (circular) state mein require kiya tha — us waqt ke exports aur final exports alag ho sakte hain.'
+          )
+        : f?.replaced
+          ? L('`module.exports` was **replaced** with a new object.', '`module.exports` ko naye object se **replace** kiya gaya tha.')
+          : null,
       f?.kind === 'core' ? 'pending' : 'io'
     );
   }
 
   makeEditors();
+  if (restore?.bps) for (const [n, list] of Object.entries(restore.bps)) {
+    const ed = editors.get(n);
+    if (ed && Array.isArray(list)) {
+      ed.breakpoints = new Set(list);
+      ed.setValue(ed.getValue());
+    }
+  }
   drawGraph(null);
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => drawGraph(currentStep)) : null;
   ro?.observe(graphHost);
+  // language switch: bring back the previous run (raw result) and step — no new run
+  if (restore?.result) showResult(restore.result, restore.step ?? 0);
+  if (restore?.active && editors.has(restore.active) && !restore?.result) switchTo(restore.active);
 
   return {
     root,
+    /** JSON-able state for a language switch (ctx.restore). */
+    getState() {
+      return {
+        preset: preset.id,
+        files: collect(),
+        active,
+        bps: Object.fromEntries([...editors].map(([n, ed]) => [n, [...ed.breakpoints]])),
+        step: player.index,
+        result: lastResult,
+      };
+    },
     activate() {
       player.root.dispatchEvent(new MouseEvent('mousedown'));
       drawGraph(currentStep);
     },
     getContext() {
-      const lines = ['Tab: Modules (CommonJS)', `Preset: ${preset.title}`];
+      const lines = ['Tab: Modules (CommonJS)', `Preset: ${T(preset.title)}`];
       for (const [n, ed] of editors) lines.push(`--- ${n} ---`, ed.getValue());
       lines.push('---');
       if (model) {
@@ -453,8 +578,8 @@ export function createModulesTab() {
       }
       const st = currentStep;
       if (st) {
-        lines.push(`Current step ${player.index + 1}/${player.length}: ${st.title}${st.file ? ` (${st.file}:${st.line ?? '?'})` : ''}`);
-        lines.push(`Explanation: ${st.text}`);
+        lines.push(`Current step ${player.index + 1}/${player.length}: ${T(st.title)}${st.file ? ` (${st.file}:${st.line ?? '?'})` : ''}`);
+        lines.push(`Explanation: ${T(st.text)}`);
         lines.push(`require chain now: ${st.snap.stack.map((f) => `${f.from || 'main'} → require('${f.req}')${f.to ? ` = ${f.to}` : ''}`).join(' | ') || '(none)'}`);
         lines.push(`require.cache now: ${st.snap.cache.map((c) => `${c.name}${c.loaded ? '' : ' (loaded:false)'}`).join(', ')}`);
       }

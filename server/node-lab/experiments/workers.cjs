@@ -58,51 +58,56 @@ async function block() {
   const h = monitorEventLoopDelay({ resolution: 10 });
   const stats = () => ({ max: h.max / 1e6, mean: h.mean / 1e6, p99: h.percentile(99) / 1e6, count: h.count });
 
-  for (const mode of modes) {
-    // enable the histogram BEFORE the idle gap: it ignores its very first timer sample
-    h.reset();
-    h.enable();
-    await sleep(gap);
-    const t0 = rec.now();
-    rec.emit({ e: 'phase', mode, k: 'start', t: t0 });
-    rec.flush();
-    if (mode === 'main') {
-      const work = require(file); // user code: an error here rejects → reported as werr with work.js:line
-      const tw = rec.now();
-      const result = work(n);
-      const t1 = rec.now();
-      rec.emit({ e: 'work', mode, where: 'main', t0: tw, t1, result: String(typeof result === 'object' ? JSON.stringify(result) : result).slice(0, 200) });
-    } else {
-      await new Promise((resolve) => {
-        let w;
-        try {
-          w = new Worker(BLOCK_WORKER, { eval: true, execArgv: [], workerData: { file, n }, stdout: false, stderr: false });
-        } catch (err) {
-          workerError(err, { mode });
-          resolve();
-          return;
-        }
-        rec.emit({ e: 'wspawn', mode, tid: w.threadId, t: rec.now() });
-        w.on('online', () => rec.emit({ e: 'wonline', mode, tid: w.threadId, t: rec.now() }));
-        w.on('message', (m) => {
-          const tr = rec.now();
-          if (m.type === 'boot') rec.emit({ e: 'wboot', mode, t: toT(m.abs), tr });
-          if (m.type === 'start') rec.emit({ e: 'wstart', mode, t: toT(m.abs), tr });
-          if (m.type === 'done') rec.emit({ e: 'work', mode, where: 'worker', t0: toT(m.t0), t1: toT(m.abs), tr, result: String(m.result).slice(0, 200) });
+  // try/finally: if the user's work() throws on the main thread, stop the heartbeat so the process can exit
+  try {
+    for (const mode of modes) {
+      // enable the histogram BEFORE the idle gap: it ignores its very first timer sample
+      h.reset();
+      h.enable();
+      await sleep(gap);
+      const t0 = rec.now();
+      rec.emit({ e: 'phase', mode, k: 'start', t: t0 });
+      rec.flush();
+      if (mode === 'main') {
+        const work = require(file); // user code: an error here rejects → reported as werr with work.js:line
+        const tw = rec.now();
+        const result = work(n);
+        const t1 = rec.now();
+        rec.emit({ e: 'work', mode, where: 'main', t0: tw, t1, result: String(typeof result === 'object' ? JSON.stringify(result) : result).slice(0, 200) });
+      } else {
+        await new Promise((resolve) => {
+          let w;
+          try {
+            w = new Worker(BLOCK_WORKER, { eval: true, execArgv: [], workerData: { file, n }, stdout: false, stderr: false });
+          } catch (err) {
+            workerError(err, { mode });
+            resolve();
+            return;
+          }
+          rec.emit({ e: 'wspawn', mode, tid: w.threadId, t: rec.now() });
+          w.on('online', () => rec.emit({ e: 'wonline', mode, tid: w.threadId, t: rec.now() }));
+          w.on('message', (m) => {
+            const tr = rec.now();
+            if (m.type === 'boot') rec.emit({ e: 'wboot', mode, t: toT(m.abs), tr });
+            if (m.type === 'start') rec.emit({ e: 'wstart', mode, t: toT(m.abs), tr });
+            if (m.type === 'done') rec.emit({ e: 'work', mode, where: 'worker', t0: toT(m.t0), t1: toT(m.abs), tr, result: String(m.result).slice(0, 200) });
+          });
+          w.on('error', (err) => workerError(err, { mode }));
+          w.on('exit', (code) => {
+            rec.emit({ e: 'wexit', mode, code, t: rec.now() });
+            resolve();
+          });
         });
-        w.on('error', (err) => workerError(err, { mode }));
-        w.on('exit', (code) => {
-          rec.emit({ e: 'wexit', mode, code, t: rec.now() });
-          resolve();
-        });
-      });
+      }
+      await sleep(gap);
+      h.disable();
+      rec.emit({ e: 'phase', mode, k: 'end', t: rec.now(), loop: stats() });
     }
-    await sleep(gap);
+    await sleep(Math.min(gap, 80));
+  } finally {
+    clearInterval(hb);
     h.disable();
-    rec.emit({ e: 'phase', mode, k: 'end', t: rec.now(), loop: stats() });
   }
-  await sleep(Math.min(gap, 80));
-  clearInterval(hb);
 }
 
 /* ================================================================== 2. postMessage cost */
@@ -182,9 +187,9 @@ const COUNTER_WORKER = `
 const { parentPort, workerData } = require('worker_threads');
 const { performance } = require('perf_hooks');
 const abs = () => performance.timeOrigin + performance.now();
-const arr = new Int32Array(workerData.sab);
+const arr = new Int32Array(workerData.shared);
 parentPort.postMessage({ type: 'ready' });
-Atomics.wait(arr, 1, 0);            // sab workers ek saath start karein
+Atomics.wait(arr, 1, 0);            // all workers start at the same moment
 const t0 = abs();
 const N = workerData.iterations;
 if (workerData.mode === 'atomic') {
@@ -208,7 +213,7 @@ async function atomics() {
     const readyAll = [];
     const doneAll = [];
     for (let k = 0; k < workers; k++) {
-      const w = new Worker(COUNTER_WORKER, { eval: true, execArgv: [], workerData: { sab, iterations, mode } });
+      const w = new Worker(COUNTER_WORKER, { eval: true, execArgv: [], workerData: { shared: sab, iterations, mode } });
       const tid = w.threadId;
       rec.emit({ e: 'wspawn', mode, k, tid, t: rec.now() });
       w.on('error', (err) => workerError(err, { mode, k }));

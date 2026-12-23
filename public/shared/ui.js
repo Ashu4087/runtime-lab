@@ -1,8 +1,11 @@
 // Runtime Lab — shared UI kit (zero dependencies).
 // Every module imports from here so the whole app looks & behaves the same.
 import { escapeHtml, highlight } from './highlight.js';
+import { L, T, bi, getLang, setLang, onLangChange } from './i18n.js';
 
 export { escapeHtml, highlight };
+// Language helpers re-exported for convenience (see shared/i18n.js for the rules).
+export { L, T, bi, getLang, setLang, onLangChange };
 
 /* ------------------------------------------------------------------ DOM helpers */
 
@@ -29,7 +32,8 @@ export function s(tag, props, ...children) {
 
 function applyProps(el, props, isSvg = false) {
   if (!props) return;
-  for (const [k, v] of Object.entries(props)) {
+  for (const [k, raw] of Object.entries(props)) {
+    const v = T(raw); // bilingual { en, hi } attribute values (title, aria-label, data-empty…)
     if (v == null || v === false) continue;
     if (k === 'class' || k === 'className') {
       if (isSvg) el.setAttribute('class', v);
@@ -50,7 +54,8 @@ function applyProps(el, props, isSvg = false) {
 }
 
 function appendChildren(el, children) {
-  for (const c of children.flat(Infinity)) {
+  for (const raw of children.flat(Infinity)) {
+    const c = T(raw); // bilingual { en, hi } children render in the current language
     if (c == null || c === false || c === true) continue;
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
@@ -63,8 +68,9 @@ export function mount(el, ...children) {
   return el;
 }
 
-/** Turn a string with `code` and **bold** markers into a safe DOM fragment (handy for step explanations). */
+/** Turn a string (or bilingual { en, hi }) with `code` and **bold** markers into a safe DOM fragment. */
 export function rich(text) {
+  text = T(text);
   if (text instanceof Node) return text;
   const html = escapeHtml(String(text ?? ''))
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -161,7 +167,7 @@ export function panel({ title, kind, help, actions = [], flush = false, classNam
     'div',
     { class: 'panel__head' },
     h('div', { class: 'panel__title' }, title),
-    help ? helpTip(help) : null,
+    help ? helpTip(help) : null, // help may be bilingual
     actionsEl
   );
   const body = h('div', { class: `panel__body${flush ? ' flush' : ''}` });
@@ -172,18 +178,20 @@ export function panel({ title, kind, help, actions = [], flush = false, classNam
 /**
  * Standard page scaffold for a module.
  * @param {{eyebrow?:string, title:string, tagline?:string, theory?:string|Node, theoryOpen?:boolean, actions?:Node[]}} o
- *   theory: trusted HTML string (written by us) or a Node — shown in a collapsible "📘 Samjho (Theory)" box.
+ *   Every text field may also be a bilingual { en, hi } value.
+ *   theory: trusted HTML string (written by us) or a Node — shown in a collapsible "📘 Theory" box.
  * @returns {{root:HTMLElement, body:HTMLElement, actions:HTMLElement}}
  */
 export function page({ eyebrow, title, tagline, theory, theoryOpen = false, actions = [] }) {
   const actionsEl = h('div', { class: 'page__actions' }, actions);
   const body = h('div', { class: 'page__body col gap-16' });
   let theoryEl = null;
+  theory = T(theory);
   if (theory) {
     const tb = h('div', { class: 'theory__body' });
     if (typeof theory === 'string') tb.innerHTML = theory;
     else tb.append(theory);
-    theoryEl = h('details', { class: 'theory', open: theoryOpen }, h('summary', null, '📘 Samjho — theory & mental model'), tb);
+    theoryEl = h('details', { class: 'theory', open: theoryOpen }, h('summary', null, L('📘 Theory & mental model', '📘 Samjho — theory & mental model')), tb);
   }
   const root = h(
     'div',
@@ -207,7 +215,7 @@ export function page({ eyebrow, title, tagline, theory, theoryOpen = false, acti
 }
 
 /** Explanation box for the current step. `set({title, text, icon, kind})` */
-export function explainBox(initial = 'Run karo, phir step-by-step dekho kya ho raha hai.') {
+export function explainBox(initial = L('Click Run, then step through to see what happens.', 'Run karo, phir step-by-step dekho kya ho raha hai.')) {
   const icon = h('div', { class: 'explain__icon' }, '💡');
   const title = h('div', { class: 'explain__title' });
   const text = h('div');
@@ -272,14 +280,15 @@ if (HAS_DOM) {
   document.addEventListener('keydown', (e) => e.key === 'Escape' && closePopover());
 }
 
-/** Small "?" button that opens an explanation popover. content: string (supports `code`/**bold**) or Node. */
+/** Small "?" button that opens an explanation popover. content: string / { en, hi } (supports `code`/**bold**) or Node. */
 export function helpTip(content) {
-  const btn = h('button', { class: 'tip-btn', type: 'button', title: 'Explain' }, '?');
+  const btn = h('button', { class: 'tip-btn', type: 'button', title: L('Explain', 'Samjhao') }, '?');
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (openPopover?._owner === btn) return closePopover();
     closePopover();
-    const pop = h('div', { class: 'popover' }, typeof content === 'string' ? rich(content) : content);
+    const c = T(content);
+    const pop = h('div', { class: 'popover' }, typeof c === 'string' ? rich(c) : c);
     pop._owner = btn;
     document.body.append(pop);
     const r = btn.getBoundingClientRect();
@@ -318,7 +327,7 @@ export function modal({ title, body, actions = [{ label: 'Close' }] }) {
     'div',
     { class: 'modal', role: 'dialog' },
     h('div', { class: 'modal__head' }, title),
-    h('div', { class: 'modal__body' }, typeof body === 'string' ? rich(body) : body),
+    h('div', { class: 'modal__body' }, typeof T(body) === 'string' ? rich(body) : body),
     h(
       'div',
       { class: 'modal__foot' },
@@ -446,7 +455,7 @@ const TOKEN = (typeof document !== 'undefined' && document.querySelector('meta[n
 export async function api(path, body, { signal } = {}) {
   const res = await fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', 'x-lab-token': TOKEN },
+    headers: { 'content-type': 'application/json', 'x-lab-token': TOKEN, 'x-lab-lang': getLang() },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });

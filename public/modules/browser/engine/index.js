@@ -9,6 +9,7 @@
 import { parse } from '../../../vendor/acorn.mjs';
 import { Interpreter } from './interpreter.js';
 import { BrowserHost, FRAME_MS, DEFAULT_HTML } from './host.js';
+import { T, bi } from './lang.js';
 
 export { FRAME_MS, DEFAULT_HTML };
 
@@ -22,7 +23,10 @@ export function parseCode(code) {
     let message = String(e.message || e).replace(/\s*\(\d+:\d+\)\s*$/, '');
     let hint = '';
     if (/await/.test(message) || (/Unexpected/.test(message) && /\bawait\b/.test(code.split('\n')[(line || 1) - 1] || ''))) {
-      hint = 'Top-level `await` sirf ES modules mein chalta hai; yahan classic <script> hai — code ko `async function main(){ … }` mein wrap karo.';
+      hint = bi(
+        'Top-level `await` only works in ES modules; this is a classic <script> — wrap the code in `async function main(){ … }`.',
+        'Top-level `await` sirf ES modules mein chalta hai; yahan classic <script> hai — code ko `async function main(){ … }` mein wrap karo.'
+      );
     }
     return { syntaxError: { message, line, col, hint } };
   }
@@ -67,5 +71,5 @@ export function runTrace(code, opts = {}) {
 
 /** just the console output lines (text) — handy for tests / predict mode */
 export function consoleOutput(result, kinds = ['log', 'info', 'warn', 'error']) {
-  return result.console.filter((l) => kinds.includes(l.kind)).map((l) => l.text);
+  return result.console.filter((l) => kinds.includes(l.kind)).map((l) => T(l.text));
 }

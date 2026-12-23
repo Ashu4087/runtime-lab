@@ -1,6 +1,7 @@
 // Shared page shell for the 4 React modules: presets + editor + Run + Player + phase rail + explanation
 // + console on the left; live / time-travel preview + module panels on the right.
-import { h, s, mount, page, panel, button, select, explainBox, rich, toast, badge, loadCss, store, helpTip } from '../../../shared/ui.js';
+import { h, s, mount, page, panel, button, select, explainBox, rich, toast, badge, loadCss, store, helpTip, L, T, bi } from '../../../shared/ui.js';
+import { isBi } from '../../../shared/i18n.js';
 import { CodeEditor } from '../../../shared/editor.js';
 import { Player } from '../../../shared/player.js';
 import { createLab } from '../engine/runtime.js';
@@ -15,13 +16,27 @@ export const LEVELS = [
 ];
 
 const PHASES = [
-  { id: 'event', label: 'Event / task', kind: 'macro', help: 'Koi macrotask chal raha hai: script, click/input event, timer, ya Scheduler ka MessageChannel message.' },
-  { id: 'render', label: 'Render', sub: 'beginWork ↓ completeWork ↑', kind: 'react', help: '**Render phase**: components call hote hain, Fiber tree banta hai, diff hota hai. Pure — DOM nahi chhuta. Concurrent mode mein ruk/restart ho sakta hai.' },
-  { id: 'commit:before-mutation', label: 'Before mutation', kind: 'commit', help: 'Commit ① — DOM badalne se pehle ka snapshot (getSnapshotBeforeUpdate).' },
-  { id: 'commit:mutation', label: 'Mutation', sub: 'DOM ops', kind: 'commit', help: 'Commit ② — insert / move / update / remove asli DOM pe. Layout effect cleanups bhi yahin.' },
-  { id: 'commit:layout', label: 'Layout', sub: 'useLayoutEffect, refs', kind: 'commit', help: 'Commit ③ — `root.current` swap ho chuka; useLayoutEffect setup + refs. Paint abhi nahi hua.' },
-  { id: 'paint', label: 'Paint', kind: 'render', help: 'Browser style → layout → paint karta hai. Ab user ko naya UI dikhta hai.' },
-  { id: 'passive', label: 'Passive', sub: 'useEffect', kind: 'effect', help: '`flushPassiveEffects`: saare useEffect cleanups, phir saare setups.' },
+  {
+    id: 'event',
+    label: 'Event / task',
+    kind: 'macro',
+    help: bi('A macrotask is running: the script, a click/input event, a timer, or the Scheduler\'s MessageChannel message.', 'Koi macrotask chal raha hai: script, click/input event, timer, ya Scheduler ka MessageChannel message.'),
+  },
+  {
+    id: 'render',
+    label: 'Render',
+    sub: 'beginWork ↓ completeWork ↑',
+    kind: 'react',
+    help: bi(
+      '**Render phase**: components are called, the Fiber tree is built and diffed. Pure — the DOM is not touched. In concurrent mode it can pause/restart.',
+      '**Render phase**: components call hote hain, Fiber tree banta hai, diff hota hai. Pure — DOM nahi chhuta. Concurrent mode mein ruk/restart ho sakta hai.'
+    ),
+  },
+  { id: 'commit:before-mutation', label: 'Before mutation', kind: 'commit', help: bi('Commit ① — snapshot before the DOM changes (getSnapshotBeforeUpdate).', 'Commit ① — DOM badalne se pehle ka snapshot (getSnapshotBeforeUpdate).') },
+  { id: 'commit:mutation', label: 'Mutation', sub: 'DOM ops', kind: 'commit', help: bi('Commit ② — insert / move / update / remove on the real DOM. Layout effect cleanups run here too.', 'Commit ② — insert / move / update / remove asli DOM pe. Layout effect cleanups bhi yahin.') },
+  { id: 'commit:layout', label: 'Layout', sub: 'useLayoutEffect, refs', kind: 'commit', help: bi('Commit ③ — `root.current` has been swapped; useLayoutEffect setups + refs. No paint yet.', 'Commit ③ — `root.current` swap ho chuka; useLayoutEffect setup + refs. Paint abhi nahi hua.') },
+  { id: 'paint', label: 'Paint', kind: 'render', help: bi('The browser does style → layout → paint. The user now sees the new UI.', 'Browser style → layout → paint karta hai. Ab user ko naya UI dikhta hai.') },
+  { id: 'passive', label: 'Passive', sub: 'useEffect', kind: 'effect', help: bi('`flushPassiveEffects`: all useEffect cleanups, then all setups.', '`flushPassiveEffects`: saare useEffect cleanups, phir saare setups.') },
 ];
 function phaseIndex(phase) {
   if (!phase) return -1;
@@ -58,22 +73,39 @@ hr { border: 0; border-top: 1px solid var(--border, #243040); }
 @keyframes rxflash { 0% { background: color-mix(in srgb, var(--c-commit, #e879f9) 40%, transparent); } 100% { background: transparent; } }
 `;
 
+/** preset code in the current language (preset.code may be bi(en, hi)) */
+const presetCode = (p) => T(p.code);
+/** true when `code` is the unmodified preset code in ANY language */
+const isPresetCode = (p, code) => code === p.code || (isBi(p.code) && (code === p.code.en || code === p.code.hi));
+
 /**
  * @param {HTMLElement} el
- * @param {object} cfg  { id, eyebrow, title, tagline, theory, presets, defaultLevel, horizon, buildPanels(ctx) → {root}, onStep(step, ctx), contextExtra(ctx) }
+ * @param {object} cfg  { id, eyebrow, title, tagline, theory, presets, defaultLevel, horizon, buildPanels(ctx) → {root}, onStep(step, ctx), contextExtra(ctx),
+ *                        restore (= mount ctx.restore after a language switch), saveState() → JSON (module UI state), loadState(saved) }
+ *   Preset fields title / desc / code / actions[].label|title may be bilingual bi(en, hi) values.
  */
 export function createShell(el, cfg) {
   const storeKey = `react:${cfg.id}`;
   const saved = store.get(storeKey, {});
-  let preset = cfg.presets.find((p) => p.id === saved.preset) || cfg.presets[0];
-  let level = saved.level ?? preset.level ?? cfg.defaultLevel ?? 2;
+  // ctx.restore from the shell's language switch: { preset, level, code, custom, ranCode, ranCustom, step, history, sel, extra }
+  const restore = cfg.restore && typeof cfg.restore === 'object' && cfg.restore.v === 1 ? cfg.restore : null;
+  let preset = cfg.presets.find((p) => p.id === (restore ? restore.preset : saved.preset)) || cfg.presets[0];
+  let level = (restore ? restore.level : saved.level) ?? preset.level ?? cfg.defaultLevel ?? 2;
+  let initialCode;
+  if (restore) initialCode = restore.custom && typeof restore.code === 'string' ? restore.code : presetCode(preset);
+  else initialCode = typeof saved.code === 'string' && saved.presetCode === preset.id && !isPresetCode(preset, saved.code) ? saved.code : presetCode(preset);
+  /** live clicks / scripted actions / +1s since the last Run — replayed after a language switch */
+  let history = [];
+  let lastRunCode = null;
+  /** a restore that is still being replayed (getState must not lose it if the language flips again) */
+  let inflight = null;
 
   const p = page({ eyebrow: cfg.eyebrow || 'React.js Internals', title: cfg.title, tagline: cfg.tagline, theory: cfg.theory, actions: [] });
   el.append(p.root);
 
   /* ---------------------------------------------------------------- left column */
   const editor = new CodeEditor({
-    value: saved.code && saved.presetCode === preset.id ? saved.code : preset.code,
+    value: initialCode,
     jsx: true,
     onRun: () => run(),
     onChange: (v) => store.set(storeKey, { ...store.get(storeKey, {}), code: v, presetCode: preset.id }),
@@ -85,13 +117,13 @@ export function createShell(el, cfg) {
     preset.id,
     (v) => {
       preset = cfg.presets.find((x) => x.id === v);
-      editor.setValue(preset.code);
+      editor.setValue(presetCode(preset));
       editor.clearMarks();
       if (preset.level) {
         level = preset.level;
         levelSel.value = String(level);
       }
-      store.set(storeKey, { preset: v, level, code: preset.code, presetCode: v });
+      store.set(storeKey, { ...store.get(storeKey, {}), preset: v, level, code: null, presetCode: v });
       presetDesc.replaceChildren(rich(preset.desc || ''));
       renderActions();
       run();
@@ -103,17 +135,22 @@ export function createShell(el, cfg) {
     level = Number(v);
     store.set(storeKey, { ...store.get(storeKey, {}), level });
     run();
-  }, { title: 'Detail level: kitne detailed steps record karne hain (phases = sirf bade milestones, components = har component + hook queue, every fiber = har beginWork/completeWork)' });
+  }, {
+    title: bi(
+      'Detail level: how detailed the recorded steps are (phases = only the big milestones, components = every component + hook queue, every fiber = every beginWork/completeWork)',
+      'Detail level: kitne detailed steps record karne hain (phases = sirf bade milestones, components = har component + hook queue, every fiber = har beginWork/completeWork)'
+    ),
+  });
   levelSel.classList.add('rx-level-sel');
   const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: 'Run (Ctrl/Cmd + Enter)' });
   const resetBtn = button('↺', () => {
-    editor.setValue(preset.code);
-    store.set(storeKey, { preset: preset.id, level });
+    editor.setValue(presetCode(preset));
+    store.set(storeKey, { ...store.get(storeKey, {}), preset: preset.id, level, code: null });
     run();
-  }, { small: true, title: 'Preset ka original code wapas lao' });
+  }, { small: true, title: bi('Bring back the preset\'s original code', 'Preset ka original code wapas lao') });
   const presetDesc = h('div', { class: 'rx-preset-desc' }, rich(preset.desc || ''));
 
-  const player = new Player({ onStep: (st, i) => drawStep(st, i), label: (st) => st.title });
+  const player = new Player({ onStep: (st, i) => drawStep(st, i), label: (st) => String(T(st.title) ?? '') });
   player.isBreak = (st) => st.line != null && editor.breakpoints.has(st.line);
   // Workaround (shared Player bug): its scrub 'input' handler calls pause() first, which resets
   // scrub.value to the current index before goto() reads it → dragging never moves. Replace the
@@ -131,9 +168,21 @@ export function createShell(el, cfg) {
 
   const phaseRail = h('div', { class: 'rx-phases' });
   const whereBar = h('div', { class: 'rx-where' });
-  const explain = explainBox('**Run** dabao (ya Ctrl+Enter). Phir ◀ ▶ se har internal step dekho — editor mein line highlight hogi, right side pe Fiber tree / hooks / timeline update honge.');
+  const explain = explainBox(
+    L(
+      'Press **Run** (or Ctrl+Enter). Then use ◀ ▶ to see every internal step — the editor highlights the line, and the Fiber tree / hooks / timeline on the right update.',
+      '**Run** dabao (ya Ctrl+Enter). Phir ◀ ▶ se har internal step dekho — editor mein line highlight hogi, right side pe Fiber tree / hooks / timeline update honge.'
+    )
+  );
   const consoleBox = h('div', { class: 'console rx-console' });
-  const consolePanel = panel({ title: 'Console', kind: 'stack', help: 'Tumhare `console.log` + React ke warnings/errors (jaise React DevTools console mein). Line pe click = us step pe jao.' });
+  const consolePanel = panel({
+    title: 'Console',
+    kind: 'stack',
+    help: bi(
+      'Your `console.log` output + React\'s warnings/errors (like in the React DevTools console). Click a line = jump to that step.',
+      'Tumhare `console.log` + React ke warnings/errors (jaise React DevTools console mein). Line pe click = us step pe jao.'
+    ),
+  });
   consolePanel.body.classList.add('flush');
   consolePanel.body.append(consoleBox);
 
@@ -166,15 +215,28 @@ export function createShell(el, cfg) {
   shadow.append(styleEl, wrapEl);
 
   const previewBadge = h('span', { class: 'rx-live-badge' }, '…');
-  const goLiveBtn = button('⏭ Live', () => player.goto(player.steps.length - 1), { small: true, title: 'Latest step pe jao — preview live ho jayega, click/type kar sakte ho' });
-  const advanceBtn = button('⏱ +1s', () => advance(1000), { small: true, title: 'Virtual clock 1 second aage badhao (pending setTimeout/setInterval chalenge)' });
-  const autoJump = h('input', { type: 'checkbox', checked: saved.autoJump !== false, title: 'Live click ke baad player naye steps ke pehle step pe jaaye' });
+  const goLiveBtn = button('⏭ Live', () => player.goto(player.steps.length - 1), {
+    small: true,
+    title: bi('Go to the latest step — the preview becomes live and you can click/type', 'Latest step pe jao — preview live ho jayega, click/type kar sakte ho'),
+  });
+  const advanceBtn = button('⏱ +1s', () => advance(1000), {
+    small: true,
+    title: bi('Move the virtual clock 1 second forward (pending setTimeout/setInterval will run)', 'Virtual clock 1 second aage badhao (pending setTimeout/setInterval chalenge)'),
+  });
+  const autoJump = h('input', {
+    type: 'checkbox',
+    checked: saved.autoJump !== false,
+    title: bi('After a live click, jump the player to the first of the new steps', 'Live click ke baad player naye steps ke pehle step pe jaaye'),
+  });
   autoJump.addEventListener('change', () => store.set(storeKey, { ...store.get(storeKey, {}), autoJump: autoJump.checked }));
   const actionsEl = h('div', { class: 'rx-preview-actions' });
   const previewPanel = panel({
     title: 'Preview (real DOM)',
     kind: 'render',
-    help: 'Ye asli DOM hai jo mini-React ke **DOM host** ne banaya. Last step pe ye **LIVE** hai: click/type karo → naye steps record honge. Peeche ke step pe ho to yahan us waqt ka DOM (time-travel view) dikhta hai; commit wale nodes flash hote hain.',
+    help: bi(
+      'This is the real DOM built by the mini-React **DOM host**. On the last step it is **LIVE**: click/type → new steps are recorded. On an earlier step you see the DOM of that moment (time-travel view); nodes touched by the commit flash.',
+      'Ye asli DOM hai jo mini-React ke **DOM host** ne banaya. Last step pe ye **LIVE** hai: click/type karo → naye steps record honge. Peeche ke step pe ho to yahan us waqt ka DOM (time-travel view) dikhta hai; commit wale nodes flash hote hain.'
+    ),
     actions: [previewBadge],
   });
   previewPanel.body.append(
@@ -225,6 +287,13 @@ export function createShell(el, cfg) {
     consolePanel,
   };
   const panels = cfg.buildPanels(ctx);
+  if (restore) {
+    try {
+      cfg.loadState?.(restore.extra ?? undefined);
+    } catch (err) {
+      console.error('react module loadState failed', err);
+    }
+  }
   const right = h('div', { class: 'col gap-12 rx-right' }, previewPanel.root, panels.root);
   p.body.append(h('div', { class: 'lab rx-lab' }, h('div', { class: 'rx-left-sticky' }, left), right));
 
@@ -239,21 +308,40 @@ export function createShell(el, cfg) {
   };
   window.addEventListener('unhandledrejection', onRejection);
 
-  async function run() {
+  /**
+   * Run the program. opts (used when restoring after a language switch):
+   *   code    – program to run (default: the editor's code)
+   *   replay  – history entries to re-apply in order (live clicks, scripted actions, +1s)
+   *   step    – player step to show afterwards (clamped)
+   *   sel     – fiber selection to bring back
+   */
+  async function run(opts = {}) {
     if (running) return;
     running = true;
     runBtn.disabled = true;
     try {
       lab?.destroy();
       lab = null;
+      history = [];
       liveEl.replaceChildren();
       editor.clearMarks();
       ctx.sel = { pair: null };
-      const code = editor.getValue();
+      const code = typeof opts.code === 'string' ? opts.code : editor.getValue();
+      lastRunCode = code;
+      inflight = opts.replay || opts.step != null ? { history: (opts.replay || []).slice(), step: opts.step ?? null, sel: opts.sel ?? null } : null;
       const created = createLab({ code, host: domHost, container: liveEl, level, horizon: preset.horizon ?? cfg.horizon ?? 3000, maxSteps: preset.maxSteps ?? 5000 });
       if (!created.ok) {
         player.load([]);
-        explain.set({ title: 'Compile error', text: `${created.error.message}${created.error.line ? ` (line ${created.error.line})` : ''}`, icon: '⛔', kind: 'err' });
+        const where = `${created.error.message}${created.error.line ? ` (line ${created.error.line})` : ''}`;
+        explain.set({
+          title: 'Compile error',
+          text: L(
+            `${where}\nYour code could not be parsed (JSX → JS), so nothing ran. Fix the highlighted line and press **Run** again.`,
+            `${where}\nTumhara code parse nahi ho paya (JSX → JS), isliye kuch bhi nahi chala. Highlighted line theek karo aur **Run** dobara dabao.`
+          ),
+          icon: '⛔',
+          kind: 'err',
+        });
         if (created.error.line) editor.mark(created.error.line, 'error');
         renderConsole([{ kind: 'error', text: created.error.message, line: created.error.line }]);
         previewBadge.textContent = 'error';
@@ -262,15 +350,26 @@ export function createShell(el, cfg) {
       lab = created;
       for (const w of created.compiled.warnings) lab.tracer.log('warn', w.message, { line: w.line, source: 'runtime' });
       lab.onUpdate = ({ from, busy }) => {
-        if (busy) return toast('Pichla interaction abhi simulate ho raha hai…', 'warn', 1200);
+        if (busy) return toast(bi('The previous interaction is still being simulated…', 'Pichla interaction abhi simulate ho raha hai…'), 'warn', 1200);
         player.load(lab.steps, { startAt: autoJump.checked ? from : lab.steps.length - 1 });
         for (const e of lab.errors) if (e.line) editor.mark(e.line, 'error');
-        if (lab.vm.aborted && lab.tracer.full) toast('Trace limit pahunch gayi — naye steps record nahi honge. **Run** dobara dabao.', 'warn', 4000);
+        if (lab.vm.aborted && lab.tracer.full) toast(bi('Trace limit reached — no new steps will be recorded. Press **Run** again.', 'Trace limit pahunch gayi — naye steps record nahi honge. **Run** dobara dabao.'), 'warn', 4000);
         cfg.onNewSteps?.(ctx, from);
       };
+      lab.onLive = (rec) => history.push({ kind: 'live', rec });
       await lab.start();
       if (preset.autoScript && preset.script) await lab.runScript(preset.script);
-      player.load(lab.steps, { startAt: 0 });
+      for (const x of opts.replay || []) {
+        if (lab !== created) return; // unmounted / re-run meanwhile
+        await replayOne(x);
+      }
+      if (lab !== created) return;
+      const last = lab.steps.length - 1;
+      player.load(lab.steps, { startAt: opts.step != null ? Math.max(0, Math.min(Number(opts.step) || 0, last)) : 0 });
+      if (opts.sel && opts.sel.pair != null) {
+        ctx.sel = { ...opts.sel };
+        redraw();
+      }
       for (const e of lab.errors) if (e.line) editor.mark(e.line, 'error');
       cfg.onRun?.(ctx);
     } catch (err) {
@@ -278,25 +377,43 @@ export function createShell(el, cfg) {
       explain.set({ title: 'Lab error', text: String(err?.message || err), icon: '⛔', kind: 'err' });
     } finally {
       running = false;
+      inflight = null;
       runBtn.disabled = false;
     }
   }
+  /** re-apply one recorded interaction (no player updates; run() loads the player once at the end) */
+  async function replayOne(x) {
+    if (!x || !lab) return;
+    if (x.kind === 'live') {
+      if (await lab.replayLive(x.rec)) history.push(x);
+    } else if (x.kind === 'script' && Array.isArray(x.script)) {
+      await lab.runScript(x.script);
+      history.push(x);
+    } else if (x.kind === 'advance' && x.ms > 0) {
+      await lab.advance(x.ms);
+      history.push(x);
+    }
+  }
   async function advance(ms) {
-    if (!lab || lab.vm.busy) return;
+    if (!lab || lab.vm.busy || running) return;
     const from = lab.steps.length;
+    history.push({ kind: 'advance', ms });
     await lab.advance(ms);
     if (lab.steps.length > from) player.load(lab.steps, { startAt: autoJump.checked ? from : lab.steps.length - 1 });
-    else toast(`+${ms}ms: koi timer due nahi tha`, 'stack', 1400);
+    else toast(bi(`+${ms}ms: no timer was due`, `+${ms}ms: koi timer due nahi tha`), 'stack', 1400);
   }
   async function runScriptAction(script) {
-    if (!lab || lab.vm.busy) return;
+    if (!lab || lab.vm.busy || running) return;
     const from = lab.steps.length;
+    history.push({ kind: 'script', script });
     await lab.runScript(script);
     player.load(lab.steps, { startAt: autoJump.checked ? from : lab.steps.length - 1 });
   }
   function renderActions() {
     actionsEl.replaceChildren(
-      ...(preset.actions || []).map((a) => button(a.label, () => runScriptAction(a.script), { small: true, title: a.title || 'Scripted input (virtual time) — deterministic' }))
+      ...(preset.actions || []).map((a) =>
+        button(a.label, () => runScriptAction(a.script), { small: true, title: a.title || bi('Scripted input (virtual time) — deterministic', 'Scripted input (virtual time) — deterministic') })
+      )
     );
   }
   renderActions();
@@ -326,17 +443,17 @@ export function createShell(el, cfg) {
       PHASES.map((ph, k) =>
         h(
           'div',
-          { class: `rx-phase k-${ph.kind}${k === idx ? ' is-on' : ''}${k < idx ? ' is-past' : ''}`, title: ph.help.replace(/\*\*|`/g, '') },
+          { class: `rx-phase k-${ph.kind}${k === idx ? ' is-on' : ''}${k < idx ? ' is-past' : ''}`, title: T(ph.help).replace(/\*\*|`/g, '') },
           h('div', { class: 'rx-phase__l' }, ph.label),
           ph.sub ? h('div', { class: 'rx-phase__s' }, ph.sub) : null
         )
       )
     );
-    const task = st.task ? `${st.task.label}${st.task.phase === 'microtasks' ? ' → microtasks' : ''}` : 'idle (event loop khaali)';
+    const task = st.task ? `${st.task.label}${st.task.phase === 'microtasks' ? ' → microtasks' : ''}` : L('idle (event loop empty)', 'idle (event loop khaali)');
     mount(
       whereBar,
-      h('span', { class: 'rx-where__t', title: 'Virtual clock (slow() aur render cost isse aage badhate hain)' }, `⏱ ${st.t.toFixed(2)}ms`),
-      h('span', { class: 'rx-where__task', title: 'Main thread pe abhi kaunsa macrotask chal raha hai' }, `🧵 ${task}`),
+      h('span', { class: 'rx-where__t', title: L('Virtual clock (slow() and render cost move it forward)', 'Virtual clock (slow() aur render cost isse aage badhate hain)') }, `⏱ ${st.t.toFixed(2)}ms`),
+      h('span', { class: 'rx-where__task', title: L('Which macrotask is running on the main thread right now', 'Main thread pe abhi kaunsa macrotask chal raha hai') }, `🧵 ${task}`),
       st.micro ? h('span', { class: 'rx-where__micro' }, `⚡ ${st.micro}`) : null,
       st.trees?.root?.renderLanes ? h('span', { class: 'rx-where__lanes' }, `lanes: ${laneLabel(st.trees.root.renderLanes)}`) : null
     );
@@ -348,7 +465,7 @@ export function createShell(el, cfg) {
       liveEl.hidden = false;
       ghostEl.hidden = true;
       previewBadge.className = 'rx-live-badge is-live';
-      previewBadge.textContent = busy ? '● simulating…' : '● LIVE — click / type karo';
+      previewBadge.textContent = busy ? '● simulating…' : L('● LIVE — click / type here', '● LIVE — click / type karo');
       lastGhostKey = null;
       return;
     }
@@ -372,7 +489,7 @@ export function createShell(el, cfg) {
           'div',
           {
             class: `console__line ${l.kind || 'log'}${l.source === 'react' ? ' rx-react-line' : ''}`,
-            title: l.step != null ? 'Click: is log wale step pe jao' : null,
+            title: l.step != null ? L('Click: jump to the step of this log line', 'Click: is log wale step pe jao') : null,
             onClick: l.step != null ? () => player.goto(Math.min(l.step, player.steps.length - 1)) : null,
             style: l.step != null ? 'cursor:pointer' : null,
           },
@@ -385,7 +502,13 @@ export function createShell(el, cfg) {
   }
 
   // theme changes → preview inherits CSS vars automatically (custom properties cross the shadow boundary)
-  run();
+  if (restore) {
+    // language switch: run the same program again (in the new language if it was an unmodified preset),
+    // re-apply the recorded interactions and go back to the same step
+    let code;
+    if (typeof restore.ranCode === 'string') code = restore.ranCustom ? restore.ranCode : presetCode(preset);
+    run({ code, replay: Array.isArray(restore.history) ? restore.history : [], step: restore.step, sel: restore.sel });
+  } else run();
 
   return {
     ctx,
@@ -399,12 +522,12 @@ export function createShell(el, cfg) {
     getContext() {
       const st = player.step;
       const lines = [];
-      lines.push(`Module: React → ${cfg.title}`);
-      lines.push(`Preset: ${preset.title}`);
+      lines.push(`Module: React → ${T(cfg.title)}`);
+      lines.push(`Preset: ${T(preset.title)}`);
       lines.push('Code (JSX):\n```jsx\n' + editor.getValue() + '\n```');
       if (st) {
-        lines.push(`Current step ${player.index + 1}/${player.steps.length} @ ${st.t.toFixed(2)}ms (phase: ${st.phase || '-'}): ${st.title}`);
-        lines.push(`Explanation: ${st.text.replace(/\*\*/g, '')}`);
+        lines.push(`Current step ${player.index + 1}/${player.steps.length} @ ${st.t.toFixed(2)}ms (phase: ${st.phase || '-'}): ${T(st.title)}`);
+        lines.push(`Explanation: ${String(T(st.text) ?? '').replace(/\*\*/g, '')}`);
         if (st.line) lines.push(`Highlighted line: ${st.line}`);
         if (st.trees?.root) lines.push(`Root lanes: pending=${laneLabel(st.trees.root.pendingLanes)}, rendering=${laneLabel(st.trees.root.renderLanes)}`);
         const f = ctx.fiberByPair(st, ctx.sel.pair);
@@ -415,11 +538,36 @@ export function createShell(el, cfg) {
       }
       if (lab) {
         const cons = lab.tracer.console.slice(0, st ? st.consoleLen : undefined).slice(-12);
-        if (cons.length) lines.push('Console (last lines):\n' + cons.map((c) => `  [${c.kind}] ${c.text}`).join('\n'));
+        if (cons.length) lines.push('Console (last lines):\n' + cons.map((c) => `  [${c.kind}] ${T(c.text)}`).join('\n'));
       }
-      const extra = cfg.contextExtra?.(ctx);
+      const extra = T(cfg.contextExtra?.(ctx));
       if (extra) lines.push(extra);
       return lines.join('\n');
+    },
+    /** JSON-able state kept across a language switch (see `restore` above) */
+    getState() {
+      const code = editor.getValue();
+      const ran = lastRunCode;
+      let extra = null;
+      try {
+        extra = cfg.saveState?.() ?? null;
+      } catch (err) {
+        console.error('react module saveState failed', err);
+      }
+      return {
+        v: 1,
+        preset: preset.id,
+        level,
+        code,
+        custom: !isPresetCode(preset, code),
+        // the trace on screen came from the last Run; if the editor was edited after that, re-run that code
+        ranCode: ran != null && ran !== code ? ran : undefined,
+        ranCustom: ran != null && ran !== code ? !isPresetCode(preset, ran) : undefined,
+        step: inflight ? inflight.step : player.steps.length ? player.index : null,
+        history: inflight ? inflight.history.slice() : history.slice(),
+        sel: inflight ? inflight.sel : ctx.sel ? { ...ctx.sel } : null,
+        extra,
+      };
     },
   };
 }

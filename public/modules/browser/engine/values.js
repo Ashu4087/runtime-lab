@@ -15,9 +15,11 @@ export class JSThrow {
 
 /** Hard stop of the whole simulation (step cap, time cap, …). NOT catchable by interpreted code. */
 export class Abort extends Error {
+  /** message may be a string or a bilingual { en, hi } value (kept in `.text` for the UI) */
   constructor(code, message, extra = {}) {
-    super(message);
+    super(typeof message === 'string' ? message : message?.en);
     this.code = code;
+    this.text = message;
     Object.assign(this, extra);
   }
 }

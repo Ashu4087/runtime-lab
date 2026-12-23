@@ -76,7 +76,7 @@
 
 /* ------------------------------------------------------------ raw bytes */
 .nx-http-raw { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg-2); border: 1px solid var(--border); font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 300px; overflow: auto; color: var(--text); min-height: 60px; }
-.nx-http-raw:empty::after { content: 'Is step tak koi bytes nahi gaye.'; color: var(--text-3); font-style: italic; font-family: var(--sans); }
+.nx-http-raw:empty::after { content: attr(data-empty); /* text set in http.js (current language) */ color: var(--text-3); font-style: italic; font-family: var(--sans); }
 .nx-http-esc { color: var(--text-3); }
 .nx-http-new { background: color-mix(in srgb, var(--c-io) 22%, transparent); border-radius: 3px; animation: pop-in 0.3s ease both; }
 .nx-http-rawbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }

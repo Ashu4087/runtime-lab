@@ -10,7 +10,7 @@
 //   player.isBreak = (step) => editor.breakpoints.has(step.line);   // enables "⏩ continue"
 //
 // Keyboard (when focus isn't in an input): ← → step, Space play/pause, Home/End jump.
-import { h } from './ui.js';
+import { h, L, T } from './ui.js';
 
 const SPEEDS = [
   { label: '0.25×', ms: 2400 },
@@ -59,12 +59,12 @@ export class Player {
 
     const b = (txt, title, fn, cls = '') =>
       h('button', { class: `btn btn--sm btn--icon ${cls}`, type: 'button', title, onClick: fn }, txt);
-    this.btnReset = b('⏮', 'Start pe jao (Home)', () => this.goto(0));
-    this.btnPrev = b('◀', 'Ek step peeche (←)', () => this.prev());
+    this.btnReset = b('⏮', L('Go to start (Home)', 'Start pe jao (Home)'), () => this.goto(0));
+    this.btnPrev = b('◀', L('One step back (←)', 'Ek step peeche (←)'), () => this.prev());
     this.btnPlay = b('▶', 'Play / Pause (Space)', () => this.toggle(), 'btn--primary player__play');
-    this.btnNext = b('▶|', 'Ek step aage (→)', () => this.next());
-    this.btnBreak = b('⏩', 'Next breakpoint tak chalao', () => this.continueToBreak());
-    this.btnEnd = b('⏭', 'End pe jao (End)', () => this.goto(this.steps.length - 1));
+    this.btnNext = b('▶|', L('One step forward (→)', 'Ek step aage (→)'), () => this.next());
+    this.btnBreak = b('⏩', L('Run to the next breakpoint', 'Next breakpoint tak chalao'), () => this.continueToBreak());
+    this.btnEnd = b('⏭', L('Go to end (End)', 'End pe jao (End)'), () => this.goto(this.steps.length - 1));
     this.scrub = h('input', { type: 'range', min: 0, max: 0, value: 0, class: 'player__scrub', 'aria-label': 'Timeline' });
     this.scrub.addEventListener('input', () => {
       const target = Number(this.scrub.value); // read BEFORE pause() (pause re-syncs the slider)
@@ -180,7 +180,7 @@ export class Player {
     const n = this.steps.length;
     const i = this.index;
     this.count.textContent = n ? `${i + 1} / ${n}` : '— / —';
-    if (this.labelFn && n && i >= 0) this.count.title = this.labelFn(this.steps[i], i);
+    if (this.labelFn && n && i >= 0) this.count.title = T(this.labelFn(this.steps[i], i)) ?? '';
     this.scrub.value = Math.max(0, i);
     this.btnPlay.textContent = this.timer ? '❚❚' : '▶';
     const empty = !n;

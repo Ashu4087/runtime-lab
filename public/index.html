@@ -28,19 +28,23 @@
         <div class="topbar__spacer"></div>
         <div class="layout-tools" role="group" aria-label="Layout">
           <div class="seg" role="group" aria-label="Layout mode">
-            <button class="btn btn--sm" type="button" data-layout-mode="split" aria-pressed="true" title="Side-by-side: code | visualizer (beech ka divider drag karke size badlo)">⇆<span class="lbl"> Side-by-side</span></button>
-            <button class="btn btn--sm" type="button" data-layout-mode="stack" aria-pressed="false" title="Stacked: code upar, visualizer neeche — dono full width">⇅<span class="lbl"> Stacked</span></button>
+            <button class="btn btn--sm" type="button" data-layout-mode="split" aria-pressed="true" title="Side-by-side: code | visualizer (drag the divider to resize)">⇆<span class="lbl"> Side-by-side</span></button>
+            <button class="btn btn--sm" type="button" data-layout-mode="stack" aria-pressed="false" title="Stacked: code on top, visualizer below — both full width">⇅<span class="lbl"> Stacked</span></button>
           </div>
-          <button class="btn btn--sm btn--ghost" id="focus-code" type="button" title="Code section full screen (Esc = wapas)">⛶<span class="lbl"> Code</span></button>
-          <button class="btn btn--sm btn--ghost" id="focus-vis" type="button" title="Visualizer full screen (Esc = wapas)">⛶<span class="lbl"> Visualizer</span></button>
+          <button class="btn btn--sm btn--ghost" id="focus-code" type="button" title="Code section full screen (Esc = back)">⛶<span class="lbl"> Code</span></button>
+          <button class="btn btn--sm btn--ghost" id="focus-vis" type="button" title="Visualizer full screen (Esc = back)">⛶<span class="lbl"> Visualizer</span></button>
         </div>
-        <button class="btn btn--sm" id="ask-btn" type="button" title="Current module ka context copy karo, phir Claude Code mein paste karke sawaal poochho">💬 Ask Claude</button>
+        <button class="btn btn--sm" id="ask-btn" type="button" title="Copy this module's context, then paste it into Claude Code and ask your question">💬 Ask Claude</button>
+        <div class="seg" id="lang-seg" role="group" aria-label="Language">
+          <button class="btn btn--sm" type="button" data-lang="en" aria-pressed="true" title="English">EN</button>
+          <button class="btn btn--sm" type="button" data-lang="hi" aria-pressed="false" title="Hinglish (Hindi in Roman script + English tech terms)">HI</button>
+        </div>
         <button class="btn btn--sm btn--ghost" id="keys-btn" type="button" title="Keyboard shortcuts">⌨</button>
         <button class="btn btn--sm btn--ghost" id="theme-btn" type="button" title="Light / dark theme">🌓</button>
       </header>
       <nav class="sidebar" id="nav" aria-label="Modules"></nav>
       <main id="main"><div class="page"><span class="spinner"></span></div></main>
     </div>
-    <noscript>Runtime Lab ko JavaScript chahiye. Please enable it.</noscript>
+    <noscript>Runtime Lab needs JavaScript. Please enable it.</noscript>
   </body>
 </html>

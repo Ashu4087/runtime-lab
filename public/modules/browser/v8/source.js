@@ -5,6 +5,8 @@
 //   analyzeSource(code, acorn) → { ok, ast, tokens, error, functionNames, topLevel }
 //   lineColOf(code, offset)    → { line, column }  (1-based line, 0-based column)
 
+import { L } from '../../../shared/i18n.js';
+
 export const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
 
 /** Native-call starts: `%` + Name + `(` in expression-start position (not `a %b(c)` modulo). */
@@ -58,7 +60,11 @@ export function analyzeSource(code, acorn, { tokens: wantTokens = false } = {}) 
   } catch (err) {
     const loc = err.loc || (err.pos != null ? lineColOf(code, err.pos) : null);
     let message = String(err.message || err).replace(/\s*\(\d+:\d+\)$/, '');
-    if (/'import' and 'export' may appear only/.test(message)) message += ' — yahan code CommonJS/classic script ki tarah chalta hai, import/export hata do (require use kar sakte ho).';
+    if (/'import' and 'export' may appear only/.test(message))
+      message += L(
+        ' — code here runs as CommonJS / a classic script: remove import/export (you can use require).',
+        ' — yahan code CommonJS/classic script ki tarah chalta hai, import/export hata do (require use kar sakte ho).'
+      );
     return { ok: false, error: { message, line: loc?.line ?? null, column: loc?.column ?? null, pos: err.pos ?? null }, natives };
   }
   let tokens = null;

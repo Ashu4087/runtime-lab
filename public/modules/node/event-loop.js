@@ -1,21 +1,27 @@
 // Node.js Runtime → Event Loop Phases.
 // Your code runs in a REAL Node child process with an async_hooks tracer; the recorded trace is
 // replayed here step by step (phase ring, queues, call stack, console, editor line).
-import { h, s, page, panel, chip, lane, renderKeyed, explainBox, consoleView, button, store, rich, helpTip, legend } from '../../shared/ui.js';
+import { h, s, page, panel, chip, lane, renderKeyed, explainBox, consoleView, button, store, rich, helpTip, legend, L, T, bi } from '../../shared/ui.js';
 import { CodeEditor } from '../../shared/editor.js';
 import { Player } from '../../shared/player.js';
-import { loadNodeCss, runController, statusLine, problemBox, presetSelect, inspector, fmtMs, inferredBadge, nodeInfo } from './common.js';
+import { loadNodeCss, runController, statusLine, problemBox, presetSelect, inspector, fmtMs, inferredBadge, nodeInfo, localizedCode, isPresetCode } from './common.js';
 import { buildModel, stepSummary, PHASES, PHASE_KIND } from './engine/loop-model.js';
 
 /* ------------------------------------------------------------------ presets */
+// Preset code: only the comments are translated (same line count in both languages, so a recorded trace still
+// matches the code after a language switch); console output stays English in both.
 const PRESETS = [
   {
     id: 'race',
     group: 'Timers vs check',
     title: 'setTimeout vs setImmediate (main module)',
     race: true,
-    note: 'Main module se schedule kiya toh order **non-deterministic** hai: depend karta hai ki loop start hone tak 1ms beeta ya nahi. **Run ×20** dabao aur distribution dekho.',
-    code: `// Main module se: kaun pehle chalega? (Run ×20 se distribution dekho)
+    note: bi(
+      'Scheduled from the main module, the order is **non-deterministic**: it depends on whether 1ms passed before the loop started. Press **Run ×20** and look at the distribution.',
+      'Main module se schedule kiya toh order **non-deterministic** hai: depend karta hai ki loop start hone tak 1ms beeta ya nahi. **Run ×20** dabao aur distribution dekho.'
+    ),
+    code: bi(
+      `// From the main module: which one runs first? (see the distribution with Run ×20)
 setTimeout(() => {
   console.log('timeout');
 }, 0);
@@ -24,14 +30,40 @@ setImmediate(() => {
   console.log('immediate');
 });
 `,
+      `// Main module se: kaun pehle chalega? (Run ×20 se distribution dekho)
+setTimeout(() => {
+  console.log('timeout');
+}, 0);
+
+setImmediate(() => {
+  console.log('immediate');
+});
+`
+    ),
   },
   {
     id: 'io-race',
     group: 'Timers vs check',
     title: 'Inside an I/O callback (deterministic)',
     race: true,
-    note: 'I/O callback **poll phase** mein chalta hai. Uske baad seedha **check** aata hai, timers ke liye loop ko wrap karna padta hai → `setImmediate` **hamesha** pehle. Run ×20 karke confirm karo.',
-    code: `const fs = require('fs');
+    note: bi(
+      'An I/O callback runs in the **poll phase**. **Check** comes right after it, while timers need the loop to wrap around → `setImmediate` **always** runs first. Confirm it with Run ×20.',
+      'I/O callback **poll phase** mein chalta hai. Uske baad seedha **check** aata hai, timers ke liye loop ko wrap karna padta hai → `setImmediate` **hamesha** pehle. Run ×20 karke confirm karo.'
+    ),
+    code: bi(
+      `const fs = require('fs');
+
+fs.readFile(__filename, () => {
+  // now we are in the poll phase
+  setTimeout(() => {
+    console.log('timeout');
+  }, 0);
+  setImmediate(() => {
+    console.log('immediate');
+  });
+});
+`,
+      `const fs = require('fs');
 
 fs.readFile(__filename, () => {
   // ab hum poll phase mein hain
@@ -42,14 +74,18 @@ fs.readFile(__filename, () => {
     console.log('immediate');
   });
 });
-`,
+`
+    ),
   },
   {
     id: 'imm-timeout',
     group: 'Timers vs check',
     title: 'setTimeout inside setImmediate',
     race: true,
-    note: 'Check phase ke andar schedule kiya: naya immediate **agli** iteration ke check phase mein jayega, aur timer agli iteration ke timers phase mein — agar tab tak 1ms beet gaya ho. Run ×20 se dekho kya hota hai.',
+    note: bi(
+      'Scheduled inside the check phase: the new immediate goes to the check phase of the **next** iteration, and the timer to the timers phase of the next iteration — if 1ms has passed by then. See what happens with Run ×20.',
+      'Check phase ke andar schedule kiya: naya immediate **agli** iteration ke check phase mein jayega, aur timer agli iteration ke timers phase mein — agar tab tak 1ms beet gaya ho. Run ×20 se dekho kya hota hai.'
+    ),
     code: `setImmediate(() => {
   console.log('immediate 1');
   setTimeout(() => console.log('timeout from immediate'), 0);
@@ -61,7 +97,10 @@ fs.readFile(__filename, () => {
     id: 'tick-promise',
     group: 'Microtasks',
     title: 'nextTick vs Promise priority',
-    note: 'Node mein **nextTick queue** pehle drain hoti hai, phir **microtasks** (Promises/queueMicrotask). Microtask ke andar se nextTick → microtasks khatam hone ke baad chalega.',
+    note: bi(
+      'In Node the **nextTick queue** is drained first, then the **microtasks** (Promises/queueMicrotask). A nextTick scheduled inside a microtask runs after the microtasks are finished.',
+      'Node mein **nextTick queue** pehle drain hoti hai, phir **microtasks** (Promises/queueMicrotask). Microtask ke andar se nextTick → microtasks khatam hone ke baad chalega.'
+    ),
     code: `Promise.resolve().then(() => console.log('promise 1'));
 process.nextTick(() => console.log('nextTick 1'));
 queueMicrotask(() => console.log('queueMicrotask'));
@@ -83,7 +122,10 @@ console.log('sync code');
     id: 'async-await',
     group: 'Microtasks',
     title: 'async/await chain + Promise.all',
-    note: '`await` function ko pause karta hai; continuation ek **microtask** banta hai. `sleep()` ek timer hai → resume **timers phase** ke callback ke baad microtask drain mein hota hai.',
+    note: bi(
+      '`await` pauses the function; the continuation becomes a **microtask**. `sleep()` is a timer → the function resumes in the microtask drain right after the **timers phase** callback.',
+      '`await` function ko pause karta hai; continuation ek **microtask** banta hai. `sleep()` ek timer hai → resume **timers phase** ke callback ke baad microtask drain mein hota hai.'
+    ),
     code: `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function task(name, ms) {
@@ -101,15 +143,30 @@ async function main() {
 }
 
 main();
-console.log('main() ne pending promise return kiya');
+console.log('main() returned a pending promise');
 `,
   },
   {
     id: 'starve',
     group: 'Starvation',
     title: 'nextTick starvation (capped at 200)',
-    note: 'Recursive `process.nextTick` loop ko **aage badhne hi nahi deta** — timer aur immediate tab tak wait karte hain jab tak tick chain khatam na ho. (200 pe cap kiya hai, warna program hamesha atka rehta.)',
-    code: `let n = 0;
+    note: bi(
+      'A recursive `process.nextTick` **never lets the loop move on** — the timer and the immediate wait until the tick chain ends. (Capped at 200, otherwise the program would be stuck forever.)',
+      'Recursive `process.nextTick` loop ko **aage badhne hi nahi deta** — timer aur immediate tab tak wait karte hain jab tak tick chain khatam na ho. (200 pe cap kiya hai, warna program hamesha atka rehta.)'
+    ),
+    code: bi(
+      `let n = 0;
+setTimeout(() => console.log('timeout finally ran, after', n, 'ticks'), 0);
+setImmediate(() => console.log('immediate'));
+
+function spin() {
+  n++;
+  if (n < 200) process.nextTick(spin); // cap — otherwise infinite starvation
+  else console.log('ticks done:', n);
+}
+process.nextTick(spin);
+`,
+      `let n = 0;
 setTimeout(() => console.log('timeout finally ran, after', n, 'ticks'), 0);
 setImmediate(() => console.log('immediate'));
 
@@ -119,13 +176,17 @@ function spin() {
   else console.log('ticks done:', n);
 }
 process.nextTick(spin);
-`,
+`
+    ),
   },
   {
     id: 'recursive-imm',
     group: 'Starvation',
     title: 'Recursive setImmediate vs interval timer',
-    note: '`setImmediate` recursion har baar **agli iteration** mein jaata hai → beech mein timers/I/O ko mauka milta hai (no starvation). Timeline mein iterations dekho.',
+    note: bi(
+      'A recursive `setImmediate` always goes to the **next iteration** → timers and I/O get a chance in between (no starvation). Look at the iterations in the timeline.',
+      '`setImmediate` recursion har baar **agli iteration** mein jaata hai → beech mein timers/I/O ko mauka milta hai (no starvation). Timeline mein iterations dekho.'
+    ),
     code: `let imm = 0;
 function viaImmediate() {
   imm++;
@@ -146,7 +207,10 @@ const timer = setInterval(() => {
     id: 'fs-mix',
     group: 'I/O',
     title: 'fs.readFile + timers + immediates',
-    note: '`fs.readFile` thread pool pe chalta hai (open → fstat → read → close, 4 round trips!). Callback **poll phase** mein aata hai. "Node internals" toggle se beech ke internal steps bhi dekho.',
+    note: bi(
+      '`fs.readFile` runs on the thread pool (open → fstat → read → close, 4 round trips!). Its callback arrives in the **poll phase**. Turn on the "Node internals" toggle to also see the internal steps in between.',
+      '`fs.readFile` thread pool pe chalta hai (open → fstat → read → close, 4 round trips!). Callback **poll phase** mein aata hai. "Node internals" toggle se beech ke internal steps bhi dekho.'
+    ),
     code: `const fs = require('fs');
 
 console.log('start');
@@ -168,7 +232,10 @@ console.log('end');
     id: 'close',
     group: 'I/O',
     title: 'close callbacks (server & socket close)',
-    note: 'Socket ka `\'close\'` event **close callbacks phase** mein aata hai (handle ka close callback). Par `server.close()` ka `\'close\'` **nextTick** se emit hota hai! Dono yahan dikhenge.',
+    note: bi(
+      "A socket's `'close'` event arrives in the **close callbacks phase** (the handle's close callback). But the `'close'` of `server.close()` is emitted from a **nextTick**! You will see both here.",
+      "Socket ka `'close'` event **close callbacks phase** mein aata hai (handle ka close callback). Par `server.close()` ka `'close'` **nextTick** se emit hota hai! Dono yahan dikhenge."
+    ),
     code: `const net = require('net');
 
 const server = net.createServer((socket) => {
@@ -194,7 +261,10 @@ server.listen(0, '127.0.0.1', () => {
     id: 'delays',
     group: 'Timers',
     title: 'Timers with different delays',
-    note: 'Timers ek **min-heap** mein due time ke hisaab se rakhe jaate hain. Same delay → insertion order. Har timer ke baad microtasks drain hote hain.',
+    note: bi(
+      'Timers are kept in a **min-heap** ordered by due time. Same delay → insertion order. Microtasks are drained after every timer.',
+      'Timers ek **min-heap** mein due time ke hisaab se rakhe jaate hain. Same delay → insertion order. Har timer ke baad microtasks drain hote hain.'
+    ),
     code: `const start = Date.now();
 for (const ms of [30, 0, 10, 5, 10]) {
   setTimeout(() => {
@@ -208,8 +278,22 @@ for (const ms of [30, 0, 10, 5, 10]) {
     id: 'blocking',
     group: 'Timers',
     title: 'Blocking the loop (sync CPU work)',
-    note: 'Jab tak synchronous code chal raha hai, event loop **kuch bhi** nahi kar sakta. 10ms ka timer ~50ms pe chalega. setTimeout = "kam se kam itna", exact nahi.',
-    code: `const t0 = Date.now();
+    note: bi(
+      'While synchronous code is running, the event loop can do **nothing**. The 10ms timer runs at ~50ms. setTimeout means "at least this long", not exactly.',
+      'Jab tak synchronous code chal raha hai, event loop **kuch bhi** nahi kar sakta. 10ms ka timer ~50ms pe chalega. setTimeout = "kam se kam itna", exact nahi.'
+    ),
+    code: bi(
+      `const t0 = Date.now();
+setTimeout(() => {
+  console.log('timer wanted 10ms, got', Date.now() - t0, 'ms');
+}, 10);
+
+// 50ms of synchronous work — the loop is blocked
+const end = Date.now() + 50;
+while (Date.now() < end) {}
+console.log('sync work done after', Date.now() - t0, 'ms');
+`,
+      `const t0 = Date.now();
 setTimeout(() => {
   console.log('timer wanted 10ms, got', Date.now() - t0, 'ms');
 }, 10);
@@ -218,16 +302,20 @@ setTimeout(() => {
 const end = Date.now() + 50;
 while (Date.now() < end) {}
 console.log('sync work done after', Date.now() - t0, 'ms');
-`,
+`
+    ),
   },
   {
     id: 'before-exit',
     group: 'Process',
-    title: "beforeExit / exit events",
-    note: "Loop khaali hone pe Node `'beforeExit'` emit karta hai — yahan naya async kaam schedule karo toh loop **phir se** chalta hai. `'exit'` mein sirf sync code chal sakta hai.",
+    title: 'beforeExit / exit events',
+    note: bi(
+      "When the loop becomes empty, Node emits `'beforeExit'` — schedule new async work there and the loop runs **again**. In `'exit'` only synchronous code can run.",
+      "Loop khaali hone pe Node `'beforeExit'` emit karta hai — yahan naya async kaam schedule karo toh loop **phir se** chalta hai. `'exit'` mein sirf sync code chal sakta hai."
+    ),
     code: `let rounds = 0;
 process.on('beforeExit', () => {
-  console.log('beforeExit — loop khaali, round', rounds);
+  console.log('beforeExit — loop is empty, round', rounds);
   if (rounds++ < 2) setTimeout(() => console.log('extra work', rounds), 1);
 });
 process.on('exit', (code) => console.log('exit, code =', code));
@@ -238,7 +326,10 @@ console.log('main done');
     id: 'crash',
     group: 'Process',
     title: 'Uncaught error inside a timer',
-    note: 'Callback ke andar error throw hua aur kisi ne catch nahi kiya → process crash. Line number editor mein highlight hoga; queue mein bache callbacks kabhi nahi chalenge.',
+    note: bi(
+      'An error is thrown inside a callback and nobody catches it → the process crashes. The line is highlighted in the editor; callbacks left in the queues never run.',
+      'Callback ke andar error throw hua aur kisi ne catch nahi kiya → process crash. Line number editor mein highlight hoga; queue mein bache callbacks kabhi nahi chalenge.'
+    ),
     code: `setTimeout(() => {
   console.log('about to crash');
   const user = undefined;
@@ -251,29 +342,54 @@ setTimeout(() => console.log('never runs'), 10);
 ];
 
 const QUEUE_INFO = {
-  tick: ['nextTick queue', 'tick', 'Node ki apni queue (`process.nextTick`). Har callback ke baad **sabse pehle** poori drain hoti hai — Promises se bhi pehle.'],
-  micro: ['Microtask queue', 'micro', 'V8 ki queue: Promise reactions (`.then`, `await` continuation) + `queueMicrotask`. nextTick queue ke baad drain hoti hai.'],
-  timers: ['Timers heap', 'macro', 'Min-heap by due time. **Timers phase** mein jo due ho chuke hain wo chalte hain. `setTimeout(cb, 0)` = 1ms.'],
-  check: ['Check queue (setImmediate)', 'check', '`setImmediate` callbacks — poll phase ke **turant baad** check phase mein.'],
-  io: ['Pending I/O requests', 'io', 'Requests jo OS ya **thread pool** pe chal rahe hain (fs, dns.lookup, crypto, zlib = thread pool; sockets = OS async I/O). Complete hone pe callback **poll phase** mein.'],
-  close: ['Close callbacks', 'close', '`close()`/`destroy()` ke baad handle ke close callbacks — **close phase** mein chalte hain.'],
-  handles: ['Active handles', 'io', 'Long-lived libuv handles (server, sockets…). Jab tak koi ref\'d handle/request zinda hai, **loop exit nahi karta**.'],
+  tick: ['nextTick queue', 'tick', bi("Node's own queue (`process.nextTick`). It is drained completely **first** after every callback — even before Promises.", 'Node ki apni queue (`process.nextTick`). Har callback ke baad **sabse pehle** poori drain hoti hai — Promises se bhi pehle.')],
+  micro: ['Microtask queue', 'micro', bi("V8's queue: Promise reactions (`.then`, `await` continuation) + `queueMicrotask`. Drained after the nextTick queue.", 'V8 ki queue: Promise reactions (`.then`, `await` continuation) + `queueMicrotask`. nextTick queue ke baad drain hoti hai.')],
+  timers: ['Timers heap', 'macro', bi('Min-heap by due time. In the **timers phase** the timers that are already due run. `setTimeout(cb, 0)` = 1ms.', 'Min-heap by due time. **Timers phase** mein jo due ho chuke hain wo chalte hain. `setTimeout(cb, 0)` = 1ms.')],
+  check: ['Check queue (setImmediate)', 'check', bi('`setImmediate` callbacks — they run in the check phase, **right after** the poll phase.', '`setImmediate` callbacks — poll phase ke **turant baad** check phase mein.')],
+  io: [
+    'Pending I/O requests',
+    'io',
+    bi(
+      'Requests in progress in the OS or on the **thread pool** (fs, dns.lookup, crypto, zlib = thread pool; sockets = OS async I/O). When they complete, the callback runs in the **poll phase**.',
+      'Requests jo OS ya **thread pool** pe chal rahe hain (fs, dns.lookup, crypto, zlib = thread pool; sockets = OS async I/O). Complete hone pe callback **poll phase** mein.'
+    ),
+  ],
+  close: ['Close callbacks', 'close', bi("Close callbacks of handles after `close()`/`destroy()` — they run in the **close phase**.", '`close()`/`destroy()` ke baad handle ke close callbacks — **close phase** mein chalte hain.')],
+  handles: ['Active handles', 'io', bi("Long-lived libuv handles (server, sockets…). As long as any ref'd handle/request is alive, **the loop does not exit**.", "Long-lived libuv handles (server, sockets…). Jab tak koi ref'd handle/request zinda hai, **loop exit nahi karta**.")],
 };
 
 const TYPE_NOTES = {
-  Timeout: '`setTimeout`/`setInterval` ka resource. Node saare timers ek JS-side priority queue mein rakhta hai aur libuv ka sirf **ek** uv_timer use karta hai.',
-  Immediate: '`setImmediate` ka resource — check phase ki linked-list queue mein.',
-  TickObject: '`process.nextTick` ka resource. Node khud bhi internally nextTick bahut use karta hai (events ko async emit karne ke liye).',
-  Microtask: '`queueMicrotask` ka resource — V8 microtask queue.',
-  PROMISE: 'Promise reaction: async_hooks har `.then()`/`await` ke liye ek PROMISE resource banata hai; uska before/after = callback ka run.',
-  FSREQCALLBACK: 'fs callback API ka request — kaam **libuv thread pool** pe hota hai (Linux pe bhi; file I/O ke liye portable async kernel API nahi hai).',
-  FSREQPROMISE: 'fs.promises ka request — thread pool pe, result Promise resolve karta hai.',
-  TCPSERVERWRAP: 'Listening TCP socket ka handle. Naye connections **poll phase** mein accept hote hain → `\'connection\'` event.',
-  TCPWRAP: 'TCP socket handle. Data aane pe poll phase mein read callback → `\'data\'`. Close hone pe close phase mein close callback → `\'close\'`.',
-  TCPCONNECTWRAP: 'connect() request — OS non-blocking connect; complete hone pe poll phase mein callback.',
-  SHUTDOWNWRAP: 'socket.end() ka shutdown request (write side band).',
-  WRITEWRAP: 'socket write request (jab data turant poora write na ho paaye).',
-  GETADDRINFOREQWRAP: '`dns.lookup` → getaddrinfo() **thread pool** pe (blocking OS call hai).',
+  Timeout: bi(
+    'The resource of `setTimeout`/`setInterval`. Node keeps all timers in a JS-side priority queue and uses only **one** libuv uv_timer.',
+    '`setTimeout`/`setInterval` ka resource. Node saare timers ek JS-side priority queue mein rakhta hai aur libuv ka sirf **ek** uv_timer use karta hai.'
+  ),
+  Immediate: bi("The resource of `setImmediate` — in the check phase's linked-list queue.", '`setImmediate` ka resource — check phase ki linked-list queue mein.'),
+  TickObject: bi(
+    'The resource of `process.nextTick`. Node itself also uses nextTick a lot internally (to emit events asynchronously).',
+    '`process.nextTick` ka resource. Node khud bhi internally nextTick bahut use karta hai (events ko async emit karne ke liye).'
+  ),
+  Microtask: bi('The resource of `queueMicrotask` — V8 microtask queue.', '`queueMicrotask` ka resource — V8 microtask queue.'),
+  PROMISE: bi(
+    'Promise reaction: async_hooks creates a PROMISE resource for every `.then()`/`await`; its before/after = the run of the callback.',
+    'Promise reaction: async_hooks har `.then()`/`await` ke liye ek PROMISE resource banata hai; uska before/after = callback ka run.'
+  ),
+  FSREQCALLBACK: bi(
+    'A request of the fs callback API — the work happens on the **libuv thread pool** (on Linux too; there is no portable async kernel API for file I/O).',
+    'fs callback API ka request — kaam **libuv thread pool** pe hota hai (Linux pe bhi; file I/O ke liye portable async kernel API nahi hai).'
+  ),
+  FSREQPROMISE: bi('A request of fs.promises — on the thread pool; the result resolves a Promise.', 'fs.promises ka request — thread pool pe, result Promise resolve karta hai.'),
+  TCPSERVERWRAP: bi(
+    "The handle of a listening TCP socket. New connections are accepted in the **poll phase** → `'connection'` event.",
+    "Listening TCP socket ka handle. Naye connections **poll phase** mein accept hote hain → `'connection'` event."
+  ),
+  TCPWRAP: bi(
+    "TCP socket handle. When data arrives: read callback in the poll phase → `'data'`. When it closes: close callback in the close phase → `'close'`.",
+    "TCP socket handle. Data aane pe poll phase mein read callback → `'data'`. Close hone pe close phase mein close callback → `'close'`."
+  ),
+  TCPCONNECTWRAP: bi('connect() request — non-blocking connect in the OS; when it completes, the callback runs in the poll phase.', 'connect() request — OS non-blocking connect; complete hone pe poll phase mein callback.'),
+  SHUTDOWNWRAP: bi('The shutdown request of socket.end() (closes the write side).', 'socket.end() ka shutdown request (write side band).'),
+  WRITEWRAP: bi('Socket write request (when the data cannot be written completely right away).', 'socket write request (jab data turant poora write na ho paaye).'),
+  GETADDRINFOREQWRAP: bi('`dns.lookup` → getaddrinfo() on the **thread pool** (it is a blocking OS call).', '`dns.lookup` → getaddrinfo() **thread pool** pe (blocking OS call hai).'),
 };
 
 /* ------------------------------------------------------------------ phase ring (SVG) */
@@ -353,36 +469,47 @@ function phaseRing() {
 
 /* ------------------------------------------------------------------ the page */
 export default {
-  async mount(el) {
+  /** @param {HTMLElement} el  @param {{restore?: any}} [ctx] */
+  async mount(el, ctx = {}) {
     await loadNodeCss();
-    let preset = PRESETS.find((p) => p.id === store.get('node-el:preset')) || PRESETS[0];
-    const savedCode = store.get(`node-el:code:${preset.id}`);
+    // ctx.restore = getState() of the previous instance (language switch): same preset, code, run result and step
+    const restore = ctx.restore && typeof ctx.restore === 'object' ? ctx.restore : null;
+    let preset = PRESETS.find((p) => p.id === (restore?.preset ?? store.get('node-el:preset'))) || PRESETS[0];
+    const savedCode = localizedCode(restore ? restore.code : store.get(`node-el:code:${preset.id}`), preset.code);
     let model = null;
     let lastResult = null;
     let repeat = null;
     let selected = null;
-    let showInternals = !!store.get('node-el:internals', false);
+    let showInternals = restore ? !!restore.internals : !!store.get('node-el:internals', false);
+    const saveCode = (v) => (isPresetCode(v, preset.code) ? store.del(`node-el:code:${preset.id}`) : store.set(`node-el:code:${preset.id}`, v));
 
     const p = page({
       eyebrow: 'Node.js Runtime · real child process',
       title: 'Event Loop Phases',
-      tagline: 'Tumhara code **asli Node.js** process mein chalta hai; `async_hooks` tracer har schedule + har callback record karta hai. Phir yahan step-by-step replay: kaunsa callback **kis phase** mein, kis **queue** se, kyun.',
+      tagline: bi(
+        'Your code runs in a **real Node.js** process; an `async_hooks` tracer records every scheduling + every callback. Then you replay it here step by step: which callback runs **in which phase**, from which **queue**, and why.',
+        'Tumhara code **asli Node.js** process mein chalta hai; `async_hooks` tracer har schedule + har callback record karta hai. Phir yahan step-by-step replay: kaunsa callback **kis phase** mein, kis **queue** se, kyun.'
+      ),
       theory: THEORY,
     });
     el.append(p.root);
 
     /* ---------- left column ---------- */
     const editor = new CodeEditor({
-      value: savedCode ?? preset.code,
+      value: savedCode,
       jsx: false,
       onRun: () => run(),
-      onChange: (v) => store.set(`node-el:code:${preset.id}`, v),
+      onChange: saveCode,
     });
+    if (restore?.bps?.length) {
+      editor.breakpoints = new Set(restore.bps);
+      editor.setValue(savedCode); // re-renders the gutter with the breakpoints
+    }
     const status = statusLine();
     const rc = runController();
     const rcRepeat = runController();
-    const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: 'Real Node process mein trace ke saath chalao (Ctrl+Enter)' });
-    const repeatBtn = button('🎲 Run ×20', () => runRepeat(), { title: 'Bina tracer ke 20 baar chalao aur output order ka distribution dekho' });
+    const runBtn = button('▶ Run', () => run(), { variant: 'primary', title: L('Run it with the tracer in a real Node process (Ctrl+Enter)', 'Real Node process mein trace ke saath chalao (Ctrl+Enter)') });
+    const repeatBtn = button('🎲 Run ×20', () => runRepeat(), { title: L('Run it 20 times without the tracer and look at the distribution of output orders', 'Bina tracer ke 20 baar chalao aur output order ka distribution dekho') });
     const internalsChk = h('input', { type: 'checkbox', checked: showInternals });
     internalsChk.addEventListener('change', () => {
       showInternals = internalsChk.checked;
@@ -393,24 +520,25 @@ export default {
     const sel = presetSelect(PRESETS, preset.id, (id) => {
       preset = PRESETS.find((x) => x.id === id) || PRESETS[0];
       store.set('node-el:preset', preset.id);
-      editor.setValue(store.get(`node-el:code:${preset.id}`) ?? preset.code);
+      editor.setValue(localizedCode(store.get(`node-el:code:${preset.id}`), preset.code));
       editor.clearMarks();
       setNote();
       resetView();
     });
     const resetBtn = button('↺', () => {
       store.del(`node-el:code:${preset.id}`);
-      editor.setValue(preset.code);
+      editor.setValue(T(preset.code));
       editor.clearMarks();
-    }, { small: true, icon: true, title: 'Preset ka original code wapas lao' });
+    }, { small: true, icon: true, title: L("Bring back the preset's original code", 'Preset ka original code wapas lao') });
     function setNote() {
       noteEl.replaceChildren(rich(preset.note || ''));
     }
     setNote();
 
-    const player = new Player({ onStep: (st, i) => draw(st, i), label: (st) => st.title });
+    const player = new Player({ onStep: (st, i) => draw(st, i), label: (st) => T(st.title) });
     player.isBreak = (st) => st.line != null && editor.breakpoints.has(st.line) && (st.run || st.log || st.emit || st.icon === '➕');
-    const explain = explainBox('**Run** dabao (ya Ctrl+Enter) — code real Node.js process mein chalega, phir ◀ ▶ se har step dekho.');
+    const startText = () => L('Press **Run** (or Ctrl+Enter) — the code runs in a real Node.js process, then use ◀ ▶ to look at every step.', '**Run** dabao (ya Ctrl+Enter) — code real Node.js process mein chalega, phir ◀ ▶ se har step dekho.');
+    const explain = explainBox(startText());
     const problems = h('div');
     const cons = consoleView({ maxHeight: '220px' });
     const envEl = h('div', { class: 'nx-env' });
@@ -418,7 +546,7 @@ export default {
       if (info) envEl.textContent = `Node ${info.node} · libuv ${info.versions?.uv} · V8 ${info.versions?.v8?.split('-')[0]} · ${info.platform}/${info.arch}`;
     });
 
-    const consPanel = panel({ title: 'Console (real output, in order)', kind: 'stack', help: 'Child process ka `console.*` output — tracer ne record kiya (line number + kis phase mein print hua).' });
+    const consPanel = panel({ title: 'Console (real output, in order)', kind: 'stack', help: L("The child process's `console.*` output, recorded by the tracer (line number + the phase it was printed in).", 'Child process ka `console.*` output — tracer ne record kiya (line number + kis phase mein print hua).') });
     consPanel.body.append(cons.root);
     const left = h(
       'div',
@@ -426,7 +554,19 @@ export default {
       h('div', { class: 'nx-toolbar' }, sel, resetBtn, h('span', { class: 'grow' }), runBtn, repeatBtn),
       noteEl,
       editor.root,
-      h('div', { class: 'nx-toolbar' }, h('label', { class: 'field' }, internalsChk, 'Node internals bhi dikhao'), helpTip('Off: sirf tumhare code se jude callbacks. On: Node ke internal callbacks bhi (jaise `fs.readFile` ke open/fstat/read/close steps, internal nextTicks, internal promises).'), h('span', { class: 'grow' }), status.root),
+      h(
+        'div',
+        { class: 'nx-toolbar' },
+        h('label', { class: 'field' }, internalsChk, L('Show Node internals too', 'Node internals bhi dikhao')),
+        helpTip(
+          L(
+            'Off: only callbacks related to your code. On: Node-internal callbacks too (like the open/fstat/read/close steps of `fs.readFile`, internal nextTicks, internal promises).',
+            'Off: sirf tumhare code se jude callbacks. On: Node ke internal callbacks bhi (jaise `fs.readFile` ke open/fstat/read/close steps, internal nextTicks, internal promises).'
+          )
+        ),
+        h('span', { class: 'grow' }),
+        status.root
+      ),
       player.root,
       explain.root,
       problems,
@@ -437,11 +577,26 @@ export default {
     /* ---------- right column ---------- */
     const ring = phaseRing();
     const ringInfo = h('div', { class: 'nx-ringinfo' });
-    const ringPanel = panel({ title: 'Event loop (libuv)', kind: 'io', help: 'Har iteration: timers → pending → idle/prepare → poll → check → close. **Har ek callback ke baad** pehle nextTick queue, phir microtask queue drain hoti hai (Node ≥ 11). Phase **inferred** hai resource type se (I/O callbacks ke liye), timers/immediates ke liye exact.', accent: true });
+    const ringPanel = panel({
+      title: 'Event loop (libuv)',
+      kind: 'io',
+      help: L(
+        'Every iteration: timers → pending → idle/prepare → poll → check → close. **After every single callback** the nextTick queue is drained first, then the microtask queue (Node ≥ 11). The phase is **inferred** from the resource type (for I/O callbacks); for timers/immediates it is exact.',
+        'Har iteration: timers → pending → idle/prepare → poll → check → close. **Har ek callback ke baad** pehle nextTick queue, phir microtask queue drain hoti hai (Node ≥ 11). Phase **inferred** hai resource type se (I/O callbacks ke liye), timers/immediates ke liye exact.'
+      ),
+      accent: true,
+    });
     ringPanel.body.append(h('div', { class: 'nx-ringrow' }, ring.root, ringInfo));
 
-    const stackLane = lane({ empty: 'call stack khaali — loop wait / next callback', direction: 'stack' });
-    const stackPanel = panel({ title: 'Call stack (async context)', kind: 'stack', help: 'Abhi kaunsa callback chal raha hai (async_hooks before/after). Andar wale = us callback ke andar sync emit hue events/nested contexts.' });
+    const stackLane = lane({ empty: L('call stack empty — the loop waits / next callback', 'call stack khaali — loop wait / next callback'), direction: 'stack' });
+    const stackPanel = panel({
+      title: 'Call stack (async context)',
+      kind: 'stack',
+      help: L(
+        'Which callback is running right now (async_hooks before/after). Inner entries = events emitted synchronously / nested contexts inside that callback.',
+        'Abhi kaunsa callback chal raha hai (async_hooks before/after). Andar wale = us callback ke andar sync emit hue events/nested contexts.'
+      ),
+    });
     stackPanel.body.append(stackLane);
 
     const lanes = {};
@@ -455,12 +610,32 @@ export default {
       qGrid.append(box);
     }
     const waitLane = lane({ empty: '', direction: 'row', className: 'nx-qlane nx-qlane--wait' });
-    lanes.micro.box.append(h('div', { class: 'nx-q__sub' }, 'waiting (parent promise pending):', inferredBadge('Promise reaction kab queue mein aaya: parent promise ke `promiseResolve` hook se andaza. Thenable/adopted promises mein thoda alag ho sakta hai.')), waitLane);
-    const qPanel = panel({ title: 'Queues & handles (snapshot at this step)', kind: 'micro', help: 'Har step ka snapshot. Chip pe click karo → details.' });
+    lanes.micro.box.append(
+      h(
+        'div',
+        { class: 'nx-q__sub' },
+        'waiting (parent promise pending):',
+        inferredBadge(
+          L(
+            "When a Promise reaction entered the queue is estimated from the parent promise's `promiseResolve` hook. It can differ slightly for thenables/adopted promises.",
+            'Promise reaction kab queue mein aaya: parent promise ke `promiseResolve` hook se andaza. Thenable/adopted promises mein thoda alag ho sakta hai.'
+          )
+        )
+      ),
+      waitLane
+    );
+    const qPanel = panel({ title: 'Queues & handles (snapshot at this step)', kind: 'micro', help: L('A snapshot for every step. Click a chip → details.', 'Har step ka snapshot. Chip pe click karo → details.') });
     qPanel.body.append(qGrid);
 
     const timelineEl = h('div', { class: 'nx-tl' });
-    const tlPanel = panel({ title: 'Timeline — har callback, iteration-wise', kind: 'macro', help: 'Har block = ek top-level callback (color = phase). Dashed = loop idle (poll mein wait). Click → us step pe jao. Iteration boundaries **inferred** hain.' });
+    const tlPanel = panel({
+      title: L('Timeline — every callback, by iteration', 'Timeline — har callback, iteration-wise'),
+      kind: 'macro',
+      help: L(
+        'Every block = one top-level callback (color = phase). Dashed = the loop is idle (waiting in poll). Click → jump to that step. Iteration boundaries are **inferred**.',
+        'Har block = ek top-level callback (color = phase). Dashed = loop idle (poll mein wait). Click → us step pe jao. Iteration boundaries **inferred** hain.'
+      ),
+    });
     tlPanel.body.append(timelineEl);
 
     const insp = inspector();
@@ -468,7 +643,14 @@ export default {
     inspPanel.body.append(insp.root);
 
     const distEl = h('div');
-    const distPanel = panel({ title: 'Run ×N — output order distribution (no tracer)', kind: 'check', help: 'Same code N baar **bina tracer ke** (plain `node main.js`) chalaya — sabse sachcha timing. Har alag output order ek row.' });
+    const distPanel = panel({
+      title: 'Run ×N — output order distribution (no tracer)',
+      kind: 'check',
+      help: L(
+        'The same code was run N times **without the tracer** (plain `node main.js`) — the most faithful timing. Every different output order is one row.',
+        'Same code N baar **bina tracer ke** (plain `node main.js`) chalaya — sabse sachcha timing. Har alag output order ek row.'
+      ),
+    });
     distPanel.body.append(distEl);
     distPanel.root.classList.add('hidden');
 
@@ -531,7 +713,7 @@ export default {
     function draw(st, i) {
       if (!model) return;
       editor.setActiveLine(st.line ?? null, st.error ? 'error' : 'exec');
-      explain.set({ title: `${st.icon || ''} ${st.title}`.trim(), text: st.text, kind: st.kind === 'err' ? 'err' : st.kind });
+      explain.set({ title: `${st.icon || ''} ${T(st.title)}`.trim(), text: st.text, kind: st.kind === 'err' ? 'err' : st.kind });
       const counts = { tick: st.q.n?.tick ?? st.q.tick.length, micro: st.q.n?.micro ?? st.q.micro.length };
       ring.set(st, counts);
       ringInfo.replaceChildren(
@@ -539,7 +721,16 @@ export default {
         h('div', { class: 'nx-ringinfo__row' }, h('span', { class: 'faint' }, 'iteration'), h('b', null, st.iter ? `#${st.iter}` : '—')),
         h('div', { class: 'nx-ringinfo__row' }, h('span', { class: 'faint' }, 'time'), h('b', null, fmtMs(st.t))),
         h('div', { class: 'nx-ringinfo__row' }, h('span', { class: 'faint' }, 'running'), h('b', null, st.stack.length ? st.stack[0].label : '—')),
-        h('div', { class: 'nx-ringinfo__note' }, inferredBadge('Phase timers/check/nextTick/microtask ke liye exact hai (resource type). I/O callbacks ka phase (poll/pending) aur close phase resource type + `handle.close()` se **andaza** hai. Iteration boundaries phase order + "current batch ke baad schedule hua" rule se.'))
+        h(
+          'div',
+          { class: 'nx-ringinfo__note' },
+          inferredBadge(
+            L(
+              'The phase is exact for timers/check/nextTick/microtasks (resource type). The phase of I/O callbacks (poll/pending) and the close phase are **estimated** from the resource type + `handle.close()`. Iteration boundaries come from the phase order + the "scheduled after the current batch started" rule.',
+              'Phase timers/check/nextTick/microtask ke liye exact hai (resource type). I/O callbacks ka phase (poll/pending) aur close phase resource type + `handle.close()` se **andaza** hai. Iteration boundaries phase order + "current batch ke baad schedule hua" rule se.'
+            )
+          )
+        )
       );
       // call stack
       renderKeyed(
@@ -592,7 +783,7 @@ export default {
     function drawTimeline() {
       timelineEl.replaceChildren();
       if (!model || !model.timeline.length) {
-        timelineEl.append(h('div', { class: 'nx-empty' }, 'Koi loop callback nahi chala (sirf main script).'));
+        timelineEl.append(h('div', { class: 'nx-empty' }, L('No loop callback ran (only the main script).', 'Koi loop callback nahi chala (sirf main script).')));
         return;
       }
       const items = model.timeline;
@@ -625,7 +816,7 @@ export default {
         row.append(el);
       });
       timelineEl.append(row);
-      if (items.length > shown.length) timelineEl.append(h('div', { class: 'nx-empty' }, `… +${items.length - shown.length} aur callbacks (timeline cap)`));
+      if (items.length > shown.length) timelineEl.append(h('div', { class: 'nx-empty' }, L(`… +${items.length - shown.length} more callbacks (timeline cap)`, `… +${items.length - shown.length} aur callbacks (timeline cap)`)));
     }
 
     function resetView() {
@@ -641,10 +832,10 @@ export default {
       }
       waitLane.replaceChildren();
       stackLane.replaceChildren();
-      timelineEl.replaceChildren(h('div', { class: 'nx-empty' }, 'Run karo — har callback yahan dikhega.'));
+      timelineEl.replaceChildren(h('div', { class: 'nx-empty' }, L('Run the code — every callback shows up here.', 'Run karo — har callback yahan dikhega.')));
       ring.set(null, { tick: 0, micro: 0 });
-      ringInfo.replaceChildren(h('div', { class: 'nx-ringinfo__note' }, rich('Run ke baad yahan current **phase**, **iteration** aur time dikhega.')));
-      explain.set({ text: '**Run** dabao (ya Ctrl+Enter) — code real Node.js process mein chalega, phir ◀ ▶ se har step dekho.' });
+      ringInfo.replaceChildren(h('div', { class: 'nx-ringinfo__note' }, rich(L('After a run, the current **phase**, **iteration** and time show up here.', 'Run ke baad yahan current **phase**, **iteration** aur time dikhega.'))));
+      explain.set({ text: startText() });
       insp.clear();
       selected = null;
       distPanel.root.classList.add('hidden');
@@ -657,7 +848,25 @@ export default {
       model = buildModel(lastResult.events || [], { code, internals: showInternals });
       drawTimeline();
       player.load(model.steps, { startAt: Math.min(at, model.steps.length - 1) });
-      if (!model.steps.length) explain.set({ title: 'Koi step record nahi hua', text: 'Trace khaali hai — neeche error dekho.', kind: 'err' });
+      if (!model.steps.length) explain.set({ title: L('No step was recorded', 'Koi step record nahi hua'), text: L('The trace is empty — see the error below.', 'Trace khaali hai — neeche error dekho.'), kind: 'err' });
+    }
+
+    /** Show a traced run result (fresh from the server, or kept across a language switch). */
+    function showResult(r, at = 0) {
+      lastResult = r;
+      problems.replaceChildren();
+      const pb = problemBox(r, { editor });
+      if (pb) problems.append(pb);
+      if (r.syntaxError) {
+        status.error(L('Syntax error — the code never ran', 'Syntax error — code chala hi nahi'));
+        model = null;
+        player.load([]);
+        return;
+      }
+      rebuild(at);
+      const m = model.meta;
+      status.ok(`Done · ${model.steps.length} steps · ${model.timeline.filter((x) => !x.idle).length} callbacks · ${m.iterations} loop iteration${m.iterations === 1 ? '' : 's'} · exit ${r.exitCode ?? r.signal ?? '?'} · ${fmtMs(r.durationMs)} wall`);
+      if (model.meta.truncated) problems.append(h('div', { class: 'nx-note' }, rich(L(`✂ Showing only the first ${model.steps.length} steps (step cap).`, `✂ Sirf pehle ${model.steps.length} steps dikha rahe hain (step cap).`))));
     }
 
     async function run() {
@@ -665,25 +874,13 @@ export default {
       editor.clearMarks();
       problems.replaceChildren();
       runBtn.disabled = true;
-      status.running('Real Node.js process mein trace ho raha hai…');
+      status.running(L('Tracing in a real Node.js process…', 'Real Node.js process mein trace ho raha hai…'));
       try {
         const r = await rc.call('/api/node/event-loop/run', { code });
         if (!r) return;
-        lastResult = { ...r, code };
-        const pb = problemBox(r, { editor });
-        if (pb) problems.append(pb);
-        if (r.syntaxError) {
-          status.error('Syntax error — code chala hi nahi');
-          model = null;
-          player.load([]);
-          return;
-        }
-        rebuild(0);
-        const m = model.meta;
-        status.ok(`Done · ${model.steps.length} steps · ${model.timeline.filter((x) => !x.idle).length} callbacks · ${m.iterations} loop iteration${m.iterations === 1 ? '' : 's'} · exit ${r.exitCode ?? r.signal ?? '?'} · ${fmtMs(r.durationMs)} wall`);
-        if (model.meta.truncated) problems.append(h('div', { class: 'nx-note' }, rich(`✂ Sirf pehle ${model.steps.length} steps dikha rahe hain (step cap).`)));
+        showResult({ ...r, code }, 0);
       } catch (err) {
-        status.error(`Run fail: ${err.message}`);
+        status.error(L(`Run failed: ${err.message}`, `Run fail: ${err.message}`));
       } finally {
         runBtn.disabled = false;
       }
@@ -693,7 +890,7 @@ export default {
       const code = editor.getValue();
       repeatBtn.disabled = true;
       distPanel.root.classList.remove('hidden');
-      distEl.replaceChildren(h('div', { class: 'nx-status is-running' }, h('span', { class: 'spinner' }), '20 baar plain `node main.js` chal raha hai (sequentially)…'));
+      distEl.replaceChildren(h('div', { class: 'nx-status is-running' }, h('span', { class: 'spinner' }), rich(L('Running plain `node main.js` 20 times (one after another)…', '20 baar plain `node main.js` chal raha hai (sequentially)…'))));
       try {
         const r = await rcRepeat.call('/api/node/event-loop/repeat', { code, runs: 20 });
         if (!r) return;
@@ -701,10 +898,32 @@ export default {
           distEl.replaceChildren(h('div', { class: 'nx-problem' }, `Syntax error line ${r.syntaxError.line}: ${r.syntaxError.message}`));
           return;
         }
-        repeat = r;
+        showRepeat(r);
+      } catch (err) {
+        distEl.replaceChildren(h('div', { class: 'nx-problem' }, L(`Failed: ${err.message}`, `Fail: ${err.message}`)));
+      } finally {
+        repeatBtn.disabled = false;
+      }
+    }
+
+    /** Render a Run ×N result (fresh, or kept across a language switch). */
+    function showRepeat(r) {
+      repeat = r;
+      distPanel.root.classList.remove('hidden');
+      {
         const max = Math.max(...r.outcomes.map((o) => o.count));
         distEl.replaceChildren(
-          h('div', { class: 'nx-note' }, rich(`**${r.runs} runs** · Node ${r.node} · ${r.outcomes.length === 1 ? '✅ har baar **same order** → deterministic (is machine pe)' : `🎲 **${r.outcomes.length} alag orders** → non-deterministic!`}`)),
+          h(
+            'div',
+            { class: 'nx-note' },
+            rich(
+              `**${r.runs} runs** · Node ${r.node} · ${
+                r.outcomes.length === 1
+                  ? L('✅ the **same order** every time → deterministic (on this machine)', '✅ har baar **same order** → deterministic (is machine pe)')
+                  : L(`🎲 **${r.outcomes.length} different orders** → non-deterministic!`, `🎲 **${r.outcomes.length} alag orders** → non-deterministic!`)
+              }`
+            )
+          ),
           h(
             'div',
             { class: 'nx-dist' },
@@ -718,14 +937,10 @@ export default {
               )
             )
           ),
-          h('div', { class: 'nx-note' }, rich(preset.race ? raceNote(preset.id, r) : 'Har run alag process hai — timing (CPU load, scheduling) har baar thodi alag hoti hai.')),
+          h('div', { class: 'nx-note' }, rich(preset.race ? raceNote(preset.id, r) : L('Every run is a separate process — the timing (CPU load, scheduling) is a little different each time.', 'Har run alag process hai — timing (CPU load, scheduling) har baar thodi alag hoti hai.'))),
           tracedVsPlain(r),
           r.errors?.length ? h('pre', { class: 'nx-problem__code' }, r.errors[0]) : null
         );
-      } catch (err) {
-        distEl.replaceChildren(h('div', { class: 'nx-problem' }, `Fail: ${err.message}`));
-      } finally {
-        repeatBtn.disabled = false;
       }
     }
 
@@ -733,22 +948,44 @@ export default {
       if (!model || !model.logs.length || !r.outcomes.length) return null;
       const traced = model.logs.map((l) => l.text).join(' → ');
       const top = r.outcomes[0].lines.join(' → ');
-      if (traced === top) return h('div', { class: 'nx-note' }, rich(`Traced run ka order (\`${traced}\`) bhi sabse common plain order jaisa hi hai. ✅`));
+      if (traced === top)
+        return h('div', { class: 'nx-note' }, rich(L(`The order of the traced run (\`${traced}\`) matches the most common plain order too. ✅`, `Traced run ka order (\`${traced}\`) bhi sabse common plain order jaisa hi hai. ✅`)));
       return h(
         'div',
         { class: 'nx-note nx-warnnote' },
-        rich(`⚠️ **Traced run** mein order \`${traced}\` aaya, par bina tracer ke sabse zyada \`${top}\`. Tracer (async_hooks + stack capture) thoda time add karta hai — timing-sensitive races mein ye result badal sakta hai. **Order ki sachchai ke liye ye distribution dekho**; trace "kya-kaise hua" samjhne ke liye hai.`)
+        rich(
+          L(
+            `⚠️ The **traced run** produced the order \`${traced}\`, but without the tracer the most common one is \`${top}\`. The tracer (async_hooks + stack capture) adds a little time — in timing-sensitive races this can change the result. **For the true order, trust this distribution**; the trace is for understanding "what happened and how".`,
+            `⚠️ **Traced run** mein order \`${traced}\` aaya, par bina tracer ke sabse zyada \`${top}\`. Tracer (async_hooks + stack capture) thoda time add karta hai — timing-sensitive races mein ye result badal sakta hai. **Order ki sachchai ke liye ye distribution dekho**; trace "kya-kaise hua" samjhne ke liye hai.`
+          )
+        )
       );
     }
 
     function raceNote(id, r) {
       if (id === 'race')
-        return 'Main module se: loop start hote hi **timers phase** pehle aata hai. Agar process start + main script mein **≥1ms** lag gaya (timer ka `_idleStart` ms-granularity loop clock se hota hai) toh timeout due hai → pehle chalega; warna check phase (immediate) pehle. Machine load, CPU speed — sab isko badalte hain. Isliye Node docs kehte hain: ye order **non-deterministic** hai.';
-      if (id === 'io-race') return 'I/O callback ke andar: poll → **check** (immediate) → close → next iteration → timers. Isliye har baar **immediate pehle**. Ye guarantee hai.';
-      return `Check phase ke andar schedule hua: agli iteration ka timers phase pehle aata hai, lekin timer tabhi chalega jab tak 1ms beet chuka ho. ${r.outcomes.length > 1 ? 'Isliye yahan bhi distribution dikha.' : 'Is machine pe ek hi order mila.'}`;
+        return L(
+          "From the main module: when the loop starts, the **timers phase** comes first. If process start + the main script took **≥1ms** (the timer's `_idleStart` comes from the ms-granularity loop clock), the timeout is due → it runs first; otherwise the check phase (immediate) runs first. Machine load, CPU speed — all of it changes this. That is why the Node docs say this order is **non-deterministic**.",
+          'Main module se: loop start hote hi **timers phase** pehle aata hai. Agar process start + main script mein **≥1ms** lag gaya (timer ka `_idleStart` ms-granularity loop clock se hota hai) toh timeout due hai → pehle chalega; warna check phase (immediate) pehle. Machine load, CPU speed — sab isko badalte hain. Isliye Node docs kehte hain: ye order **non-deterministic** hai.'
+        );
+      if (id === 'io-race')
+        return L(
+          'Inside an I/O callback: poll → **check** (immediate) → close → next iteration → timers. So the **immediate always runs first**. This is guaranteed.',
+          'I/O callback ke andar: poll → **check** (immediate) → close → next iteration → timers. Isliye har baar **immediate pehle**. Ye guarantee hai.'
+        );
+      return L(
+        `Scheduled inside the check phase: the timers phase of the next iteration comes first, but the timer only runs if 1ms has passed by then. ${r.outcomes.length > 1 ? 'That is why a distribution shows up here too.' : 'On this machine only one order showed up.'}`,
+        `Check phase ke andar schedule hua: agli iteration ka timers phase pehle aata hai, lekin timer tabhi chalega jab tak 1ms beet chuka ho. ${r.outcomes.length > 1 ? 'Isliye yahan bhi distribution dikha.' : 'Is machine pe ek hi order mila.'}`
+      );
     }
 
     resetView();
+    if (restore) {
+      // language switch: rebuild everything from the kept raw results — no new run
+      if (restore.result) showResult(restore.result, restore.step ?? 0);
+      if (restore.repeat) showRepeat(restore.repeat);
+      if (restore.selected != null && model?.res.get(restore.selected)) inspect(restore.selected);
+    }
 
     return {
       unmount() {
@@ -757,11 +994,24 @@ export default {
         rcRepeat.abort();
         status.destroy();
       },
+      /** Kept across a language switch (see app.js): the raw server results are re-rendered, never re-run. */
+      getState() {
+        return {
+          preset: preset.id,
+          code: editor.getValue(),
+          bps: [...editor.breakpoints],
+          internals: showInternals,
+          result: lastResult,
+          repeat,
+          step: player.index,
+          selected,
+        };
+      },
       getContext() {
         const st = player.step;
         const out = [
           `Module: Node.js Event Loop Phases (code runs in a real Node child process with async_hooks tracer).`,
-          `Preset: ${preset.title}`,
+          `Preset: ${T(preset.title)}`,
           `Code (main.js, CommonJS):\n${editor.getValue()}`,
         ];
         if (lastResult) out.push(`Run: exit=${lastResult.exitCode ?? lastResult.signal}, node=${lastResult.node}, steps=${model?.steps.length}, loop iterations≈${model?.meta.iterations}, internals=${showInternals}`);
@@ -776,7 +1026,60 @@ export default {
 };
 
 /* ------------------------------------------------------------------ theory */
-const THEORY = `
+const THEORY_EN = `
+<h4>1 · Node = V8 + libuv + Node's glue code</h4>
+<p><b>V8</b> runs your JS (call stack + heap + microtask queue). <b>libuv</b> (a C library) provides the event loop, the OS async I/O (Linux: <code>epoll</code>, macOS: <code>kqueue</code>, Windows: <code>IOCP</code>) and a <b>thread pool</b>. Node connects the two: <code>setTimeout</code>, <code>fs</code>, <code>net</code>, <code>process.nextTick</code> — these are all Node APIs, not V8 ones.</p>
+<pre>
+   ┌───────────────────────────┐
+┌─>│           timers          │  setTimeout / setInterval that are due
+│  └─────────────┬─────────────┘
+│  ┌─────────────┴─────────────┐
+│  │     pending callbacks     │  some I/O callbacks deferred from the previous iteration
+│  └─────────────┬─────────────┘
+│  ┌─────────────┴─────────────┐
+│  │       idle, prepare       │  libuv/Node internal only
+│  └─────────────┬─────────────┘      ┌───────────────┐
+│  ┌─────────────┴─────────────┐      │   incoming:   │
+│  │           poll            │<─────┤  connections, │  new I/O events; this is where the loop
+│  └─────────────┬─────────────┘      │   data, etc.  │  blocks and WAITS
+│  ┌─────────────┴─────────────┐      └───────────────┘
+│  │           check           │  setImmediate callbacks
+│  └─────────────┬─────────────┘
+│  ┌─────────────┴─────────────┐
+└──┤      close callbacks      │  socket.on('close'), handle close
+   └───────────────────────────┘
+  ⚡ AFTER every callback:  ① process.nextTick queue  →  ② microtasks (Promise, queueMicrotask)
+</pre>
+<h4>2 · nextTick and microtasks — "between the phases"</h4>
+<ul>
+<li>Neither of them is a libuv phase. In Node ≥ 11, after <b>every single</b> macrotask callback (every timer, every immediate, every I/O callback) Node drains first the <b>whole nextTick queue</b>, then the <b>whole microtask queue</b>. (Up to Node 10, timers/immediates ran together as a batch — now it behaves like the browser.)</li>
+<li><code>process.nextTick</code> &gt; Promise: nextTick is Node's own queue and is drained first. A <code>nextTick</code> scheduled inside a microtask runs <b>after</b> the current microtask drain.</li>
+<li>Recursive nextTick/microtasks = <b>starvation</b>: the loop can never move on to the next phase (timers and I/O are all stuck). That is why the Node docs recommend <code>setImmediate</code>.</li>
+</ul>
+<h4>3 · setTimeout vs setImmediate</h4>
+<ul>
+<li><code>setTimeout(cb, 0)</code> is really <b>1ms</b>. In the timers phase, "is it due?" is checked against the loop's cached clock (ms granularity).</li>
+<li>Both scheduled from the <b>main module</b>: the order is <b>non-deterministic</b> — if 1ms passed before the loop started, the timeout runs first, otherwise the immediate.</li>
+<li><b>Inside an I/O callback</b>: we are in the poll phase → the next phase is <b>check</b> → the immediate <b>always</b> runs first. Deterministic.</li>
+</ul>
+<h4>4 · The poll phase — where the loop "sleeps"</h4>
+<p>If no immediate is pending, the poll phase <b>blocks and waits</b> on the OS — at most until the next timer is due. That is why an idle Node process uses 0% CPU. The loop exits when no <b>ref'd handle</b> (server, socket, timer, interval) or <b>pending request</b> is left — first <code>'beforeExit'</code>, then <code>'exit'</code>.</p>
+<h4>5 · Close callbacks — a gotcha</h4>
+<p><code>socket.destroy()</code> → libuv <code>uv_close()</code> → close callback in the <b>close phase</b> → <code>'close'</code> event. But Node emits the <code>'close'</code> event of <code>server.close()</code> from a <b>nextTick</b> (once all connections are closed). The "close callbacks" preset shows both.</p>
+<h4>6 · Node vs browser event loop</h4>
+<table class="data-table">
+<tr><th></th><th>Browser (HTML spec)</th><th>Node (libuv)</th></tr>
+<tr><td>Structure</td><td>Task queue(s) → one task → microtasks → (maybe) render</td><td>6 phases, each phase has its own queue</td></tr>
+<tr><td>Microtasks</td><td>After every task</td><td>After every callback (Node ≥ 11) + <b>nextTick queue first</b></td></tr>
+<tr><td>Rendering</td><td>rAF → style → layout → paint (~16ms frames)</td><td>No rendering</td></tr>
+<tr><td>setImmediate</td><td>Does not exist</td><td>check phase</td></tr>
+<tr><td>Blocking I/O</td><td>Web APIs on browser threads</td><td>OS async I/O + libuv thread pool (fs, dns.lookup, crypto, zlib)</td></tr>
+</table>
+<h4>7 · How this lab shows the truth</h4>
+<p>The code runs in a <b>real</b> <code>node</code> child process with <code>--require tracer.cjs</code>. The tracer uses <code>async_hooks</code> (<code>init / before / after / promiseResolve / destroy</code>) to record every resource and every callback, takes your <b>line number</b> from the stack, writes <code>console.*</code> into the trace (without touching stdout), and buffers everything in memory and writes it to a file with <code>fs.writeSync</code> — so the tracer itself never adds new async work (timer/stream/IPC) to the loop. <b>Inferred</b> things (the exact phase of an I/O callback, iteration boundaries) carry an "inferred" badge in the UI: libuv does not expose its phases to JS, so they are estimated from the resource type + the order. The tracer's small overhead can shift timing slightly — that is why <b>Run ×20</b> runs without the tracer.</p>
+`;
+
+const THEORY_HI = `
 <h4>1 · Node = V8 + libuv + Node ka glue code</h4>
 <p><b>V8</b> tumhara JS chalata hai (call stack + heap + microtask queue). <b>libuv</b> (C library) event loop, OS async I/O (Linux: <code>epoll</code>, macOS: <code>kqueue</code>, Windows: <code>IOCP</code>) aur ek <b>thread pool</b> deta hai. Node in dono ko jodta hai: <code>setTimeout</code>, <code>fs</code>, <code>net</code>, <code>process.nextTick</code> — sab Node ke APIs hain, V8 ke nahi.</p>
 <pre>
@@ -828,3 +1131,7 @@ const THEORY = `
 <h4>7 · Ye lab kaise sach dikhata hai</h4>
 <p>Code ek <b>real</b> <code>node</code> child process mein chalta hai, <code>--require tracer.cjs</code> ke saath. Tracer <code>async_hooks</code> (<code>init / before / after / promiseResolve / destroy</code>) se har resource aur har callback record karta hai, stack se tumhari <b>line number</b> nikalta hai, <code>console.*</code> ko trace mein likhta hai (stdout touch kiye bina), aur sab kuch memory mein buffer karke <code>fs.writeSync</code> se file mein likhta hai — taaki tracer khud koi naya async kaam (timer/stream/IPC) loop mein na daale. <b>Inferred</b> cheezein (I/O callback ka exact phase, iteration boundaries) UI mein "inferred" badge ke saath hain: libuv apne phases JS ko expose nahi karta, isliye resource type + order se andaza lagaya jaata hai. Tracer ka thoda overhead timing ko halka sa badal sakta hai — isliye <b>Run ×20</b> bina tracer ke chalta hai.</p>
 `;
+
+const THEORY = bi(THEORY_EN, THEORY_HI);
+
+export { PRESETS }; // for tests (bilingual preset consistency)

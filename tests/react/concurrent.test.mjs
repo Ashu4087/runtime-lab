@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { run } from './_util.mjs';
+import { T, withLang } from '../../public/shared/i18n.js';
 
 const SLOW_LIST = (wrapTransition) => `
 function Item({ q, i }) { slow(1); return <li>{q}-{i}</li>; }
@@ -47,7 +48,8 @@ test('an urgent update interrupts an in-progress transition render, which then r
   const steps = r.steps();
   const discarded = r.lab.tracer.renderLog.filter((x) => x.discarded);
   assert.ok(discarded.length > 0, 'some renders were thrown away');
-  assert.ok(steps.some((s) => s.kind === 'render-start' && /phenk diya/.test(s.text)), 'restart message');
+  assert.ok(steps.some((s) => s.kind === 'render-start' && /thrown away/.test(s.text)), 'restart message');
+  assert.ok(withLang('hi', () => r.rawSteps().some((s) => s.kind === 'render-start' && /phenk diya/.test(T(s.text)))), 'restart message (Hinglish)');
   // final UI reflects "ab"
   assert.equal(r.host.textContent(r.find('input')) ?? '', '');
   assert.equal(r.find('input').value, 'ab');
@@ -140,7 +142,8 @@ function App() {
   );
   const allText = r.lab.tracer.domOps.map((o) => o.desc).join('\n');
   assert.doesNotMatch(allText, /loading/, 'fallback never committed');
-  assert.ok(r.steps().some((s) => s.kind === 'suspend' && /commit NAHI/.test(s.title)));
+  assert.ok(r.steps().some((s) => s.kind === 'suspend' && /NOT committed/.test(s.title)));
+  assert.ok(withLang('hi', () => r.steps().some((s) => s.kind === 'suspend' && /commit NAHI/.test(s.title))));
   assert.equal(r.text(), 'nextreadyuser2');
 });
 

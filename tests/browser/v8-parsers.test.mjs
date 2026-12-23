@@ -23,6 +23,7 @@ import { parseStdout, parseBytecodeBlock, parseTraceLine, parseDebugPrint, parse
 import { opcodeInfo, explainOperands, baseOpcode } from '../../public/modules/browser/v8/opcodes.js';
 import { findNatives, maskNatives, analyzeSource, lineColOf } from '../../public/modules/browser/v8/source.js';
 import * as acorn from '../../public/vendor/acorn.mjs';
+import { T as tr, withLang } from '../../public/shared/i18n.js';
 
 const lines = (s) => s.replace(/\n$/, '').split('\n');
 
@@ -277,4 +278,25 @@ test('source helpers: natives masking keeps offsets; acorn analysis lists functi
   assert.deepEqual(lineColOf('ab\ncd', 4), { line: 2, column: 1 });
   const top = analyzeSource('const a = {}; let n = 1; function g(){} const h = () => 1; class K {}', acorn).topLevel;
   assert.deepEqual(top, { functions: ['g', 'h', 'K'], variables: ['a', 'n'] });
+});
+
+test('language: opcode explanations, status bits and parse hints are bilingual', () => {
+  assert.match(opcodeInfo('LdaSmi').text, /a small integer \(Smi\) encoded directly in the bytecode/);
+  assert.match(withLang('hi', () => opcodeInfo('LdaSmi').text), /chhota integer \(Smi\) jo seedha bytecode mein encoded hai/);
+  assert.match(opcodeInfo('LdaSmi.Wide').text, /operands are 16-bit because a value was large/);
+  assert.match(withLang('hi', () => opcodeInfo('LdaSmi.Wide').text), /16-bit hain kyunki value badi thi/);
+  assert.match(opcodeInfo('Star3').text, /1-byte opcode for frequently used registers/);
+  assert.match(opcodeInfo('FooBarBaz').text, /no short note/);
+  assert.match(withLang('hi', () => opcodeInfo('FooBarBaz').text), /cheat-sheet mein nahi hai/);
+  const slot = explainOperands({ opcode: 'GetNamedProperty', operands: ['a1', '[2]', '[7]'] }, {});
+  assert.match(slot[2].text, /IC\/type feedback is stored here/);
+  assert.match(withLang('hi', () => explainOperands({ opcode: 'GetNamedProperty', operands: ['a1', '[2]', '[7]'] }, {})[2].text), /yahan IC\/type feedback store hota hai/);
+  // status bit infos travel as { en, hi } (resolved in the browser)
+  const bits = decodeOptStatus(81).bits;
+  assert.equal(tr(bits.find((b) => b.name === 'TurboFanned').info), 'TurboFan (top-tier optimizing compiler) code is running');
+  assert.equal(withLang('hi', () => tr(bits.find((b) => b.name === 'TurboFanned').info)), 'TurboFan (top-tier optimizing compiler) ka code chal raha hai');
+  assert.equal(decodeOptStatus(1).tier, 'no active tier bit (e.g. right after a deopt)');
+  // source analysis hint (used by the browser and, inside withLang(ctx.lang), by the server)
+  assert.match(analyzeSource('export const a = 1;', acorn).error.message, /remove import\/export/);
+  assert.match(withLang('hi', () => analyzeSource('export const a = 1;', acorn).error.message), /import\/export hata do/);
 });

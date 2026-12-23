@@ -7,6 +7,7 @@ import {
   TAG_NAMES, HookHasEffect, HookLayout, HookPassive, laneName, lanesToNames, flagNames, REACT_ELEMENT_TYPE, NoLanes,
 } from './constants.js';
 import { getComponentName, short, actionText, isComponentFiber } from './reconciler.js';
+import { bi } from './text.js';
 
 const fnName = (t) => (t && (t.displayName || t.name)) || 'Anonymous';
 
@@ -312,7 +313,16 @@ export class Tracer {
   taskStart(task) {
     if (task.kind === 'event' || task.kind === 'live') this.phase = 'event';
     if (task.kind === 'timer' && this.want(1)) {
-      this.step(1, 'timer', { title: `Timer fire: ${task.label}`, text: `Virtual clock **${task.time?.toFixed?.(1) ?? task.time}ms** pe pahuncha → timer callback ek naya **macrotask** ban ke chala. Iske andar ke setState **DefaultLane** pe jaate hain (koi React event nahi chal raha).`, kind: 'macro', line: task.line });
+      const at = task.time?.toFixed?.(1) ?? task.time;
+      this.step(1, 'timer', {
+        title: `Timer fire: ${task.label}`,
+        text: bi(
+          `The virtual clock reached **${at}ms** → the timer callback ran as a new **macrotask**. setState calls inside it go to **DefaultLane** (no React event is running).`,
+          `Virtual clock **${at}ms** pe pahuncha → timer callback ek naya **macrotask** ban ke chala. Iske andar ke setState **DefaultLane** pe jaate hain (koi React event nahi chal raha).`
+        ),
+        kind: 'macro',
+        line: task.line,
+      });
     }
   }
   taskEnd() {
@@ -326,8 +336,11 @@ export class Tracer {
         title: '🖌 Browser: style → layout → paint',
         text:
           reason === 'requestPaint'
-            ? 'Main thread free hua aur React ne commit ke baad `requestPaint()` kiya tha → browser ne naya DOM **screen pe paint** kiya. Ab user ko naya UI dikh raha hai. (Simplified: real browser agle ~16.7ms vsync pe paint karta hai.)'
-            : 'Frame boundary (vsync) aaya aur DOM dirty tha → browser ne paint kiya.',
+            ? bi(
+                'The main thread became free and React had called `requestPaint()` after the commit → the browser **painted** the new DOM **on screen**. The user now sees the new UI. (Simplified: a real browser paints at the next ~16.7ms vsync.)',
+                'Main thread free hua aur React ne commit ke baad `requestPaint()` kiya tha → browser ne naya DOM **screen pe paint** kiya. Ab user ko naya UI dikh raha hai. (Simplified: real browser agle ~16.7ms vsync pe paint karta hai.)'
+              )
+            : bi('A frame boundary (vsync) arrived and the DOM was dirty → the browser painted.', 'Frame boundary (vsync) aaya aur DOM dirty tha → browser ne paint kiya.'),
         kind: 'render',
         phase: 'paint',
       });
@@ -335,7 +348,7 @@ export class Tracer {
   }
   vmEvent(type, data) {
     this.vmEvents.push({ type, ...data, t: this.vm?.now ?? 0 });
-    if (type === 'abort' && this.want(1)) this.step(1, 'abort', { title: '⛔ Simulation roki gayi', text: data.reason, kind: 'err' }, true);
+    if (type === 'abort' && this.want(1)) this.step(1, 'abort', { title: bi('⛔ Simulation stopped', '⛔ Simulation roki gayi'), text: data.reason, kind: 'err' }, true);
   }
 
   /* ------------------------------------------------------------- console */
@@ -387,7 +400,7 @@ export class Tracer {
     };
     if (isComp) snap.hooks = hookSnapshot(f);
     if (f.tag === HostRoot) snap.state = `{ element: ${short(f.memoizedState?.element)} }`;
-    if (f.tag === SuspenseComponent) snap.state = f.memoizedState ? 'SUSPENDED (fallback dikh raha)' : 'null (content dikh raha)';
+    if (f.tag === SuspenseComponent) snap.state = f.memoizedState ? bi('SUSPENDED (fallback is showing)', 'SUSPENDED (fallback dikh raha)') : bi('null (content is showing)', 'null (content dikh raha)');
     if (f.tag === OffscreenComponent) snap.state = f.memoizedState ? 'hidden' : 'visible';
     if (f.tag === HostComponent || f.tag === HostText) {
       snap.dom = f.stateNode ? this.host?.describe?.(f.stateNode) ?? '(node)' : null;
@@ -473,7 +486,12 @@ export class Tracer {
     if (this.steps.length >= this.maxSteps) {
       if (!this.full) {
         this.full = true;
-        this.vm?.abort('Trace limit (' + this.maxSteps + ' steps) — baaki simulation record nahi hua. Detail level kam karo ya code chhota karo.');
+        this.vm?.abort(
+          bi(
+            `Trace limit (${this.maxSteps} steps) — the rest of the simulation was not recorded. Lower the detail level or shorten the code.`,
+            `Trace limit (${this.maxSteps} steps) — baaki simulation record nahi hua. Detail level kam karo ya code chhota karo.`
+          )
+        );
       }
       if (!force) return;
     }

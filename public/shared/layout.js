@@ -8,7 +8,7 @@
 //  • A ⛶ button is added to every panel header (visible on hover).
 //
 // app.js calls initLayoutPrefs() once and enhanceLayout(moduleRoot) after each module mounts.
-import { h, rich, store } from './ui.js';
+import { h, rich, store, L } from './ui.js';
 import { getActivePlayer } from './player.js';
 
 const MIN_LEFT = 300; // px — code column never gets narrower than this while dragging
@@ -124,7 +124,7 @@ function attach(lab) {
       'aria-orientation': 'vertical',
       'aria-label': 'Resize code and visualizer',
       tabindex: '0',
-      title: 'Drag karke code / visualizer ka size badlo · double-click = reset · focus karke ← →',
+      title: L('Drag to resize code / visualizer · double-click = reset · focus and use ← →', 'Drag karke code / visualizer ka size badlo · double-click = reset · focus karke ← →'),
     },
     grip
   );
@@ -194,7 +194,7 @@ function addMaxButton(head) {
   const title = head.querySelector('.panel__title')?.textContent?.trim() || 'Panel';
   const btn = h(
     'button',
-    { class: 'btn btn--ghost btn--sm btn--icon panel-max', type: 'button', title: 'Is panel ko full screen kholo (Esc = wapas)' },
+    { class: 'btn btn--ghost btn--sm btn--icon panel-max', type: 'button', title: L('Open this panel full screen (Esc = back)', 'Is panel ko full screen kholo (Esc = wapas)') },
     '⛶'
   );
   btn.addEventListener('click', (e) => {
@@ -336,13 +336,13 @@ if (typeof document !== 'undefined') {
 function focusBar(title) {
   const p = getActivePlayer();
   const btn = (txt, tip, fn, cls = '') => h('button', { class: `btn btn--sm btn--icon ${cls}`, type: 'button', title: tip, onClick: fn }, txt);
-  const exit = h('button', { class: 'btn btn--sm', type: 'button', title: 'Full screen se bahar (Esc)', onClick: () => exitFocus() }, '✕ Exit ', h('kbd', null, 'Esc'));
+  const exit = h('button', { class: 'btn btn--sm', type: 'button', title: L('Exit full screen (Esc)', 'Full screen se bahar (Esc)'), onClick: () => exitFocus() }, '✕ Exit ', h('kbd', null, 'Esc'));
   let unsub = null;
-  let controls = [h('span', { class: 'faint small' }, 'Is page pe step player nahi hai')];
+  let controls = [h('span', { class: 'faint small' }, L('This page has no step player', 'Is page pe step player nahi hai'))];
   if (p) {
-    const prev = btn('◀', 'Ek step peeche (←)', () => p.prev());
+    const prev = btn('◀', L('One step back (←)', 'Ek step peeche (←)'), () => p.prev());
     const play = btn('▶', 'Play / Pause (Space)', () => p.toggle(), 'btn--primary');
-    const next = btn('▶|', 'Ek step aage (→)', () => p.next());
+    const next = btn('▶|', L('One step forward (→)', 'Ek step aage (→)'), () => p.next());
     const count = h('span', { class: 'focusbar__count' });
     const label = h('span', { class: 'focusbar__label' });
     const update = () => {

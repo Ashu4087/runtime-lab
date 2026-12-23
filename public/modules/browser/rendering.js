@@ -1,5 +1,5 @@
 // Browser JS Runtime → Rendering Pipeline
-import { h, s, mount, page, panel, lane, chip, renderKeyed, button, kvTable, rich, badge, tabs, legend, select, helpTip } from '../../shared/ui.js';
+import { h, s, mount, page, panel, lane, chip, renderKeyed, button, kvTable, rich, badge, tabs, legend, select, helpTip, L, T, bi } from '../../shared/ui.js';
 import { createLabShell, cssReady, fmtMs, hoverLinks, stat } from './common.js';
 import { FRAME_MS } from './engine/index.js';
 import { phaseLabel } from './event-loop.js';
@@ -7,9 +7,22 @@ import { phaseLabel } from './event-loop.js';
 const PRESETS = [
   {
     id: 'loading',
-    label: '1 · "Loading…" kabhi dikhta hi nahi',
-    note: 'DOM 2 baar badla, lekin **paint** sirf task khatam hone ke baad hua → screen pe seedha "Done". Timeline mein dropped frames dekho.',
-    code: `
+    label: bi('1 · "Loading…" never shows up', '1 · "Loading…" kabhi dikhta hi nahi'),
+    note: bi(
+      'The DOM changed twice, but **paint** happened only after the task finished → the screen goes straight to "Done". Look at the dropped frames in the timeline.',
+      'DOM 2 baar badla, lekin **paint** sirf task khatam hone ke baad hua → screen pe seedha "Done". Timeline mein dropped frames dekho.'
+    ),
+    code: bi(
+      `
+const status = document.getElementById('status');
+
+status.textContent = 'Loading…';   // DOM changed (in memory)
+heavyWork(1000);                   // main thread busy for 1s (long task)
+status.textContent = 'Done ✅';     // changed again
+
+// Screen panel: was "Loading…" ever painted?
+`,
+      `
 const status = document.getElementById('status');
 
 status.textContent = 'Loading…';   // DOM badla (memory mein)
@@ -17,12 +30,16 @@ heavyWork(1000);                   // main thread 1s busy (long task)
 status.textContent = 'Done ✅';     // phir badla
 
 // Screen panel: kya "Loading…" kabhi paint hua?
-`,
+`
+    ),
   },
   {
     id: 'loading-timeout',
-    label: '2 · setTimeout(0) se bhi nahi dikha?!',
-    note: 'Timer task ~0ms pe ready hai, frame 16.7ms pe — event loop **pehle timer** chala deta hai. Paint ka mauka hi nahi mila.',
+    label: bi('2 · Not even with setTimeout(0)?!', '2 · setTimeout(0) se bhi nahi dikha?!'),
+    note: bi(
+      'The timer task is ready at ~0ms, the frame at 16.7ms — the event loop runs **the timer first**. Paint never got a chance.',
+      'Timer task ~0ms pe ready hai, frame 16.7ms pe — event loop **pehle timer** chala deta hai. Paint ka mauka hi nahi mila.'
+    ),
     code: `
 const status = document.getElementById('status');
 status.textContent = 'Loading…';
@@ -35,9 +52,25 @@ setTimeout(() => {
   },
   {
     id: 'loading-raf',
-    label: '3 · Fix: rAF + setTimeout (paint ka mauka do)',
-    note: '`requestAnimationFrame` paint se **pehle** chalta hai; uske andar `setTimeout` → heavy kaam **frame paint hone ke baad** wale task mein. Ab "Loading…" dikhega.',
-    code: `
+    label: bi('3 · Fix: rAF + setTimeout (give paint a chance)', '3 · Fix: rAF + setTimeout (paint ka mauka do)'),
+    note: bi(
+      '`requestAnimationFrame` runs **before** paint; a `setTimeout` inside it → the heavy work lands in a task **after the frame is painted**. Now "Loading…" shows up.',
+      '`requestAnimationFrame` paint se **pehle** chalta hai; uske andar `setTimeout` → heavy kaam **frame paint hone ke baad** wale task mein. Ab "Loading…" dikhega.'
+    ),
+    code: bi(
+      `
+const status = document.getElementById('status');
+status.textContent = 'Loading…';
+
+requestAnimationFrame(() => {
+  // this frame is about to be painted (with "Loading…")
+  setTimeout(() => {
+    heavyWork(1000);
+    status.textContent = 'Done ✅';
+  }, 0);
+});
+`,
+      `
 const status = document.getElementById('status');
 status.textContent = 'Loading…';
 
@@ -48,12 +81,16 @@ requestAnimationFrame(() => {
     status.textContent = 'Done ✅';
   }, 0);
 });
-`,
+`
+    ),
   },
   {
     id: 'thrash',
     label: '4 · Layout thrashing (write → read loop)',
-    note: 'Har iteration mein style **write** phir `offsetWidth` **read** → har baar **forced synchronous layout** (100 baar!). Timeline mein laal blocks, aur task **long task** ban jata hai → frame drop.',
+    note: bi(
+      'Every iteration **writes** a style and then **reads** `offsetWidth` → a **forced synchronous layout** every time (100 times!). Red blocks in the timeline, and the task becomes a **long task** → dropped frames.',
+      'Har iteration mein style **write** phir `offsetWidth` **read** → har baar **forced synchronous layout** (100 baar!). Timeline mein laal blocks, aur task **long task** ban jata hai → frame drop.'
+    ),
     code: `
 const box = document.getElementById('box');
 
@@ -66,9 +103,22 @@ console.log('done');
   },
   {
     id: 'batched',
-    label: '5 · Fix: pehle reads, phir writes',
-    note: 'Reads ek saath, writes ek saath → sirf **ek** layout (frame mein). Preset 4 se forced layout count compare karo.',
-    code: `
+    label: bi('5 · Fix: reads first, then writes', '5 · Fix: pehle reads, phir writes'),
+    note: bi(
+      'All reads together, all writes together → only **one** layout (in the frame). Compare the forced layout count with preset 4.',
+      'Reads ek saath, writes ek saath → sirf **ek** layout (frame mein). Preset 4 se forced layout count compare karo.'
+    ),
+    code: bi(
+      `
+const box = document.getElementById('box');
+
+const start = box.offsetWidth;          // 1 read (layout is clean → cheap)
+for (let i = 0; i < 100; i++) {
+  box.style.width = (start + i) + 'px';  // only writes
+}
+console.log('done');
+`,
+      `
 const box = document.getElementById('box');
 
 const start = box.offsetWidth;          // 1 read (layout clean hai → sasta)
@@ -76,12 +126,16 @@ for (let i = 0; i < 100; i++) {
   box.style.width = (start + i) + 'px';  // sirf writes
 }
 console.log('done');
-`,
+`
+    ),
   },
   {
     id: 'raf-vs-timeout',
     label: '6 · Animation: rAF vs setTimeout',
-    note: 'rAF har frame se theek pehle chalta hai (1 update/frame). `setTimeout(10)` frames se align nahi → kuch frames mein 2 updates (wasted), kuch mein 0 (stutter).',
+    note: bi(
+      'rAF runs right before every frame (1 update/frame). `setTimeout(10)` is not aligned with frames → some frames get 2 updates (wasted), some get 0 (stutter).',
+      'rAF har frame se theek pehle chalta hai (1 update/frame). `setTimeout(10)` frames se align nahi → kuch frames mein 2 updates (wasted), kuch mein 0 (stutter).'
+    ),
     code: `
 const box = document.getElementById('box');
 let x = 0, frames = 0;
@@ -105,9 +159,25 @@ setTimeout(animateTimeout, 10);
   },
   {
     id: 'chunks',
-    label: '7 · Long task ko chunks mein todo',
-    note: '240ms ka kaam ek saath = ek **long task** + jank. 6 × 40ms chunks with `setTimeout` → har chunk < 50ms (long task nahi), aur beech mein browser **render** kar sakta hai (progress dikhta hai).',
-    code: `
+    label: bi('7 · Break a long task into chunks', '7 · Long task ko chunks mein todo'),
+    note: bi(
+      '240ms of work in one go = one **long task** + jank. 6 × 40ms chunks with `setTimeout` → every chunk < 50ms (not a long task), and the browser can **render** in between (progress is visible).',
+      '240ms ka kaam ek saath = ek **long task** + jank. 6 × 40ms chunks with `setTimeout` → har chunk < 50ms (long task nahi), aur beech mein browser **render** kar sakta hai (progress dikhta hai).'
+    ),
+    code: bi(
+      `
+const status = document.getElementById('status');
+let done = 0;
+
+function processChunk() {
+  heavyWork(40);                 // a 40ms chunk (< 50ms long-task limit)
+  done++;
+  status.textContent = 'Progress: ' + done * 40 + '/240 ms';
+  if (done < 6) setTimeout(processChunk, 0);   // let the browser breathe
+}
+processChunk();
+`,
+      `
 const status = document.getElementById('status');
 let done = 0;
 
@@ -118,12 +188,16 @@ function processChunk() {
   if (done < 6) setTimeout(processChunk, 0);   // browser ko saans lene do
 }
 processChunk();
-`,
+`
+    ),
   },
   {
     id: 'transform',
     label: '8 · transform vs width (composite-only)',
-    note: '`width` badalna → style + **layout** + paint. `transform`/`opacity` → sirf **composite** (GPU). Pipeline chips dekho.',
+    note: bi(
+      'Changing `width` → style + **layout** + paint. `transform`/`opacity` → only **composite** (GPU). Watch the pipeline chips.',
+      '`width` badalna → style + **layout** + paint. `transform`/`opacity` → sirf **composite** (GPU). Pipeline chips dekho.'
+    ),
     code: `
 const box = document.getElementById('box');
 
@@ -140,8 +214,11 @@ requestAnimationFrame(() => {
   },
   {
     id: 'raf-order',
-    label: '9 · rAF, microtasks aur timers ka order',
-    note: 'rAF callbacks ke beech bhi microtasks drain hote hain. setTimeout(0) aam taur pe rAF se pehle (frame 16.7ms pe due hai).',
+    label: bi('9 · Order of rAF, microtasks and timers', '9 · rAF, microtasks aur timers ka order'),
+    note: bi(
+      'Microtasks are drained between rAF callbacks too. setTimeout(0) usually runs before rAF (the frame is due at 16.7ms).',
+      'rAF callbacks ke beech bhi microtasks drain hote hain. setTimeout(0) aam taur pe rAF se pehle (frame 16.7ms pe due hai).'
+    ),
     code: `
 requestAnimationFrame(() => {
   console.log('rAF 1');
@@ -156,10 +233,25 @@ console.log('script');
   },
   {
     id: 'click-jank',
-    label: '10 · Input delay: long task ke dauraan click',
-    note: 'User ne 20ms pe click kiya, lekin main thread 400ms busy tha → handler **late** chala (poor INP). Toolbar se aur clicks inject karo.',
+    label: bi('10 · Input delay: a click during a long task', '10 · Input delay: long task ke dauraan click'),
+    note: bi(
+      'The user clicked at 20ms, but the main thread was busy for 400ms → the handler ran **late** (poor INP). Inject more clicks from the toolbar.',
+      'User ne 20ms pe click kiya, lekin main thread 400ms busy tha → handler **late** chala (poor INP). Toolbar se aur clicks inject karo.'
+    ),
     userEvents: [{ at: 20, selector: '#btn', type: 'click' }],
-    code: `
+    code: bi(
+      `
+const btn = document.getElementById('btn');
+const status = document.getElementById('status');
+
+btn.addEventListener('click', () => {
+  status.textContent = 'Clicked at ' + Math.round(performance.now()) + 'ms';
+  console.log('click handled at', Math.round(performance.now()), 'ms');
+});
+
+heavyWork(400);   // heavy work during page load
+`,
+      `
 const btn = document.getElementById('btn');
 const status = document.getElementById('status');
 
@@ -169,11 +261,37 @@ btn.addEventListener('click', () => {
 });
 
 heavyWork(400);   // page load pe bhaari kaam
-`,
+`
+    ),
   },
 ];
 
-const THEORY = `
+const THEORY = bi(
+  `
+<h4>The pixel pipeline — from the DOM to the screen</h4>
+<pre>
+ JS (task)  →  rAF callbacks  →  Style  →  Layout  →  Paint  →  Composite  → 🖥
+ change DOM     animation logic   CSS match  geometry    pixels     layers (GPU)
+</pre>
+<p>This "update the rendering" step happens <b>inside</b> the event loop — <b>between tasks</b>, whenever there is a rendering opportunity (every <b>16.7ms</b> at ~60Hz, 8.3ms at 120Hz). While JS is running (a task or microtasks) the browser <b>cannot paint</b> — so no matter how often you change the DOM, the user only sees the final state at frame time.</p>
+<h4>Frame budget and jank</h4>
+<ul>
+<li>60fps = ~16.7ms per frame — for JS + style + layout + paint together. A task &gt; <b>50ms</b> = a <b>long task</b> (Chrome reports it); during it frames are <b>dropped</b> and input (clicks) is handled late (bad INP).</li>
+<li><b>Fix</b>: break the work into chunks (<code>setTimeout</code>, <code>scheduler.yield()</code>), move it to a Web Worker, or animate with <code>transform/opacity</code>, which run on the compositor thread.</li>
+</ul>
+<h4>Forced synchronous layout / layout thrashing</h4>
+<p>After a DOM write (style/size/text) the layout becomes "dirty". If the script then immediately <b>reads</b> geometry such as <code>offsetWidth</code>, <code>getBoundingClientRect()</code> or <code>getComputedStyle</code>, the browser has to stop waiting for the frame and do layout <b>right now</b>. write→read→write→read in a loop = <b>thrashing</b>. Do all reads first, then all writes (or put the writes in rAF).</p>
+<h4>requestAnimationFrame</h4>
+<p>A rAF callback is neither a task nor a microtask — it runs at the <b>start</b> of the next frame's rendering step (right before style/layout), at most once per frame per callback. For animation it beats <code>setTimeout(16)</code>: it is aligned with frames, and it pauses in background tabs.</p>
+<h4>Which CSS property triggers what</h4>
+<ul>
+<li><code>width, height, top, margin, font-size, text</code> → Layout + Paint + Composite</li>
+<li><code>color, background, box-shadow</code> → Paint + Composite</li>
+<li><code>transform, opacity</code> → Composite only (the cheapest)</li>
+</ul>
+<p class="small"><b>Simplified model</b>: in the simulated tab time is virtual; the cost of style/layout/paint is estimated from the DOM size, layout is a simple block model, and raster/compositor threads are shown on the main-thread timeline. The <b>Real browser experiment</b> tab measures real frames in your actual browser.</p>
+`,
+  `
 <h4>Pixel pipeline — DOM se screen tak</h4>
 <pre>
  JS (task)  →  rAF callbacks  →  Style  →  Layout  →  Paint  →  Composite  → 🖥
@@ -196,29 +314,35 @@ const THEORY = `
 <li><code>transform, opacity</code> → sirf Composite (sabse sasta)</li>
 </ul>
 <p class="small"><b>Simplified model</b>: simulated tab mein time virtual hai; style/layout/paint ka cost DOM size se estimate hota hai, layout ek simple block model hai, aur raster/compositor threads ko main-thread timeline pe hi dikhaya gaya hai. <b>Real browser experiment</b> tab tumhare actual browser mein real frames measure karta hai.</p>
-`;
+`
+);
 
 const EV_COLOR = { script: 'var(--c-macro)', task: 'var(--c-macro)', micro: 'var(--c-micro)', raf: 'color-mix(in srgb, var(--c-render) 60%, var(--panel))', style: 'color-mix(in srgb, var(--c-render) 45%, var(--c-webapi))', layout: 'color-mix(in srgb, var(--c-render) 75%, var(--c-webapi))', paint: 'var(--c-render)', composite: 'color-mix(in srgb, var(--c-render) 50%, var(--c-io))', forced: 'var(--err)', heavy: 'color-mix(in srgb, var(--c-macro) 70%, #000)' };
 
 export default {
-  async mount(el) {
+  async mount(el, ctx = {}) {
     await cssReady;
+    const restore = ctx.restore || null;
     const p = page({
       eyebrow: 'Browser JS Runtime',
       title: 'Rendering Pipeline',
-      tagline: '**rAF → style → layout → paint → composite**, frame budget (16.7ms), dropped frames, layout thrashing — simulated timeline pe step-by-step, aur ek **real browser experiment** bhi.',
+      tagline: L(
+        '**rAF → style → layout → paint → composite**, frame budget (16.7ms), dropped frames, layout thrashing — step by step on a simulated timeline, plus a **real browser experiment**.',
+        '**rAF → style → layout → paint → composite**, frame budget (16.7ms), dropped frames, layout thrashing — simulated timeline pe step-by-step, aur ek **real browser experiment** bhi.'
+      ),
       theory: THEORY,
     });
     el.append(p.root);
     let extraEvents = [];
     let realCleanup = null;
+    let realApi = null; // { state() } of the real experiment (once its tab was opened)
 
     const clickBtn = button('🖱 Simulate click', () => {
       const st = lab.step;
       if (!st) return;
       extraEvents.push({ at: st.time, selector: '#btn', type: 'click' });
       lab.run({ startAt: lab.index });
-    }, { title: 'Current virtual time pe #btn pe user click inject karo' });
+    }, { title: L('Inject a user click on #btn at the current virtual time', 'Current virtual time pe #btn pe user click inject karo') });
 
     const lab = createLabShell({
       key: 'browser:render',
@@ -228,29 +352,48 @@ export default {
       runOptions: () => ({ userEvents: [...(lab?.preset?.userEvents || []), ...extraEvents] }),
       onPreset: () => (extraEvents = []),
       onResult: (r) => timeline.setResult(r),
+      restore,
     });
 
     // ---------------------------------------------------------------- panels
     const timeline = frameTimeline((stepIdx) => lab.player.goto(stepIdx));
-    const tlPanel = panel({ title: 'Frame timeline (virtual time)', kind: 'render', help: 'Upar row = **main thread** (task, microtasks, rAF, style, layout, paint). Neeche = **frames**: dotted lines = vsync (har 16.7ms), hara = frame paint hua, laal ✗ = frame **drop** hua (render chahiye tha par main thread busy). Laal border = **long task** (>50ms). Block pe click → us step pe jao.' });
+    const tlPanel = panel({
+      title: 'Frame timeline (virtual time)',
+      kind: 'render',
+      help: bi(
+        'Top row = the **main thread** (task, microtasks, rAF, style, layout, paint). Below = **frames**: dotted lines = vsync (every 16.7ms), green = a frame was painted, red ✗ = a frame was **dropped** (a render was needed but the main thread was busy). Red border = **long task** (>50ms). Click a block → jump to that step.',
+        'Upar row = **main thread** (task, microtasks, rAF, style, layout, paint). Neeche = **frames**: dotted lines = vsync (har 16.7ms), hara = frame paint hua, laal ✗ = frame **drop** hua (render chahiye tha par main thread busy). Laal border = **long task** (>50ms). Block pe click → us step pe jao.'
+      ),
+    });
     tlPanel.body.append(timeline.root);
 
     const pipeline = h('div', { class: 'bx-pipeline' });
     const statsRow = h('div', { class: 'bx-stats' });
-    const pipePanel = panel({ title: 'Pipeline status', kind: 'render', help: 'Chip **halka rang** = dirty (agle frame mein ye kaam karna padega). **Glow** = abhi ye phase chal raha hai.' });
+    const pipePanel = panel({
+      title: 'Pipeline status',
+      kind: 'render',
+      help: bi('A **lightly colored** chip = dirty (this work must be done in the next frame). **Glow** = this phase is running right now.', 'Chip **halka rang** = dirty (agle frame mein ye kaam karna padega). **Glow** = abhi ye phase chal raha hai.'),
+    });
     pipePanel.body.append(pipeline, statsRow);
 
     const domView = h('div', { class: 'bx-screen is-dom' });
     const screenView = h('div', { class: 'bx-screen' });
-    const domTitle = h('div', { class: 'bx-screen-title' }, 'DOM (memory — abhi)');
+    const domTitle = h('div', { class: 'bx-screen-title' }, L('DOM (memory — now)', 'DOM (memory — abhi)'));
     const screenTitle = h('div', { class: 'bx-screen-title' }, 'Screen (last paint)');
-    const scrPanel = panel({ title: 'DOM vs Screen', kind: 'render', help: 'Left = DOM tree **abhi** memory mein kaisa hai. Right = user ko **screen pe** kya dikh raha hai (last paint). Dono alag ho toh peela border: DOM badla hai par abhi paint nahi hua.' });
+    const scrPanel = panel({
+      title: 'DOM vs Screen',
+      kind: 'render',
+      help: bi(
+        'Left = what the DOM tree looks like in memory **right now**. Right = what the user sees **on screen** (last paint). If they differ there is a yellow border: the DOM changed but has not been painted yet.',
+        'Left = DOM tree **abhi** memory mein kaisa hai. Right = user ko **screen pe** kya dikh raha hai (last paint). Dono alag ho toh peela border: DOM badla hai par abhi paint nahi hua.'
+      ),
+    });
     scrPanel.body.append(h('div', { class: 'bx-screens' }, h('div', { class: 'bx-screen-box' }, domTitle, domView), h('div', { class: 'bx-screen-box' }, screenTitle, screenView)));
 
-    const stackLane = lane({ empty: 'stack khaali' });
-    const taskLane = lane({ empty: 'koi task nahi' });
-    const microLane = lane({ empty: 'koi microtask nahi' });
-    const rafLane = lane({ empty: 'koi rAF callback nahi' });
+    const stackLane = lane({ empty: L('stack empty', 'stack khaali') });
+    const taskLane = lane({ empty: L('no tasks', 'koi task nahi') });
+    const microLane = lane({ empty: L('no microtasks', 'koi microtask nahi') });
+    const rafLane = lane({ empty: L('no rAF callbacks', 'koi rAF callback nahi') });
     const loopPanel = panel({ title: 'Event loop (compact)', kind: 'macro' });
     const phaseEl = h('div', { class: 'small muted' });
     loopPanel.body.append(phaseEl,
@@ -268,10 +411,21 @@ export default {
     const right = h('div', { class: 'col gap-12 bx-right' }, tlPanel.root, scrPanel.root, pipePanel.root, loopPanel.root);
     const simView = h('div', { class: 'lab bx-lab' }, leftCol, right);
 
-    const t = tabs([
-      { id: 'sim', label: '🧪 Simulated pipeline (step-by-step)', render: () => simView },
-      { id: 'real', label: '📈 Real browser experiment', render: () => realExperiment((c) => (realCleanup = c)) },
-    ]);
+    const t = tabs(
+      [
+        { id: 'sim', label: '🧪 Simulated pipeline (step-by-step)', render: () => simView },
+        {
+          id: 'real',
+          label: '📈 Real browser experiment',
+          render: () => {
+            const ex = realExperiment((c) => (realCleanup = c), restore?.real);
+            realApi = ex;
+            return ex.root;
+          },
+        },
+      ],
+      { initial: restore?.tab }
+    );
     p.body.append(t.root);
     lab.addCleanup(hoverLinks(right, lab.onRef));
     const ro = new ResizeObserver(() => timeline.redraw());
@@ -293,7 +447,7 @@ export default {
         ['Paint', ph === 'render:paint', d.paint],
         ['Composite', ph === 'render:composite', d.composite],
       ];
-      mount(pipeline, stages.flatMap(([name, active, dirty], i) => [i ? h('span', { class: 'bx-pipe-arrow' }, '→') : null, h('span', { class: `bx-pipe${active ? ' active' : ''}${dirty ? ' dirty' : ''}`, style: name === 'JS' ? '--k: var(--c-macro)' : null, title: dirty ? 'dirty — agle frame mein karna padega' : '' }, name)]));
+      mount(pipeline, stages.flatMap(([name, active, dirty], i) => [i ? h('span', { class: 'bx-pipe-arrow' }, '→') : null, h('span', { class: `bx-pipe${active ? ' active' : ''}${dirty ? ' dirty' : ''}`, style: name === 'JS' ? '--k: var(--c-macro)' : null, title: dirty ? L('dirty — must be done in the next frame', 'dirty — agle frame mein karna padega') : '' }, name)]));
       const r = lab.result;
       const framesSoFar = r.frames.filter((f) => f.start <= step.time + 1e-9);
       const dropped = framesSoFar.reduce((a, f) => a + f.dropped, 0);
@@ -310,8 +464,8 @@ export default {
       mount(domView, renderTree(step.dom));
       mount(screenView, renderTree(step.screen.tree), h('span', { class: 'bx-frameno' }, step.screen.frame ? `frame #${step.screen.frame} @${fmtMs(step.screen.time)}` : 'initial paint'));
       screenView.classList.toggle('is-stale', stale);
-      mount(domTitle, 'DOM (memory — abhi)', stale ? badge('changed, not painted yet', 'warn') : null);
-      mount(screenTitle, 'Screen (user ko dikh raha)', step.screen.frame ? badge(`frame #${step.screen.frame}`, 'render') : badge('initial', 'pending'));
+      mount(domTitle, L('DOM (memory — now)', 'DOM (memory — abhi)'), stale ? badge('changed, not painted yet', 'warn') : null);
+      mount(screenTitle, L('Screen (what the user sees)', 'Screen (user ko dikh raha)'), step.screen.frame ? badge(`frame #${step.screen.frame}`, 'render') : badge('initial', 'pending'));
       // loop
       mount(phaseEl, rich(`Phase: **${phaseLabel(step.phase)}** · next vsync @${fmtMs(step.render.nextFrame)}${step.render.needsRender ? ' · render **needed**' : ''}`));
       renderKeyed(stackLane, step.stack, (f) => f.id, (f, i) => chip(f.kind === 'global' ? '(global)' : `${f.name}()`, f.kind === 'native' ? 'pending' : 'stack', { active: i === step.stack.length - 1 }));
@@ -321,11 +475,15 @@ export default {
       clickBtn.disabled = !step.listeners.some((l) => l.type === 'click');
     }
 
-    lab.run();
+    if (restore && Array.isArray(restore.extraEvents)) extraEvents = restore.extraEvents.slice();
+    lab.run(restore?.step > 0 ? { startAt: restore.step } : {});
     return {
       unmount() {
         lab.destroy();
         realCleanup?.();
+      },
+      getState() {
+        return { ...lab.state(), extraEvents, tab: t.current, real: realApi ? realApi.state() : restore?.real };
       },
       getContext() {
         const st = lastStep;
@@ -453,18 +611,23 @@ function niceStep(raw) {
 }
 
 /* ------------------------------------------------------------------ REAL browser experiment */
-function realExperiment(registerCleanup) {
+/**
+ * @param {(cleanup: () => void) => void} registerCleanup
+ * @param {object} [saved] state() of a previous instance (language switch): form values + last measurement
+ */
+function realExperiment(registerCleanup, saved) {
   const state = { running: false, raf: 0, timers: [], observer: null };
+  let lastResult = saved?.last || null; // last measurement (raw numbers) so a language switch can redraw it
   const num = (v, d) => h('input', { type: 'number', value: d, min: 0, step: 10 });
   const modeSel = select([
     { value: 'repeat', label: 'Repeated long tasks (block X ms every Y ms)' },
     { value: 'single', label: 'Single long task (X ms, once)' },
     { value: 'chunked', label: 'Same total work, chunked (10ms pieces)' },
     { value: 'none', label: 'No blocking (baseline)' },
-  ], 'repeat', () => {});
-  const blockIn = num('block', 120);
-  const everyIn = num('every', 400);
-  const durIn = num('duration', 3000);
+  ], saved?.mode || 'repeat', () => {});
+  const blockIn = num('block', saved?.block ?? 120);
+  const everyIn = num('every', saved?.every ?? 400);
+  const durIn = num('duration', saved?.dur ?? 3000);
   const startBtn = button('▶ Start real measurement', () => start(), { variant: 'primary' });
   const status = h('div', { class: 'small muted' });
   const support = typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('longtask');
@@ -554,12 +717,23 @@ function realExperiment(registerCleanup) {
       };
       state.timers.push(setTimeout(chunk, 500));
     }
-    status.textContent = `⏱ Measuring for ${dur}ms… (tumhara real tab ${mode === 'none' ? 'free hai' : 'block hoga — ye expected hai'})`;
+    status.textContent =
+      mode === 'none'
+        ? L(`⏱ Measuring for ${dur}ms… (your real tab stays free)`, `⏱ Measuring for ${dur}ms… (tumhara real tab free hai)`)
+        : L(`⏱ Measuring for ${dur}ms… (your real tab will freeze — that is expected)`, `⏱ Measuring for ${dur}ms… (tumhara real tab block hoga — ye expected hai)`);
 
     function finish() {
       const ltCopy = longTasks.slice();
       cleanup();
       startBtn.disabled = false;
+      lastResult = { frames, longTasks: ltCopy, blocks, dur, support };
+      showResult(lastResult);
+    }
+  }
+
+  /** draw stats + chart for a finished measurement (also used to redraw it after a language switch) */
+  function showResult({ frames, longTasks: ltCopy, blocks, dur, support }) {
+    {
       const deltas = frames.map((f) => f.delta).filter((d) => d > 0);
       const sorted = [...deltas].sort((a, b) => a - b);
       const median = sorted[Math.floor(sorted.length / 2)] || 16.7;
@@ -576,13 +750,41 @@ function realExperiment(registerCleanup) {
         stat('dropped (est.)', String(dropped), dropped ? 'err' : 'ok'),
         stat('long tasks', support ? String(ltCopy.length) : 'n/a', ltCopy.length ? 'err' : 'ok'));
       mount(chartBox, chart(frames, ltCopy.length ? ltCopy : blocks, budget, dur, !ltCopy.length));
-      status.textContent = `✔ Done — ${frames.length} real frames measured with requestAnimationFrame + performance.now(). ${support ? 'Long tasks: PerformanceObserver("longtask").' : 'Is browser mein PerformanceObserver longtask supported nahi (Firefox/Safari) — orange areas = humare khud ke blocking chunks.'}`;
+      status.textContent =
+        L(`✔ Done — ${frames.length} real frames measured with requestAnimationFrame + performance.now(). `, `✔ Done — ${frames.length} real frames measured with requestAnimationFrame + performance.now(). `) +
+        (support
+          ? 'Long tasks: PerformanceObserver("longtask").'
+          : L(
+              'This browser does not support the PerformanceObserver longtask entry (Firefox/Safari) — orange areas = our own blocking chunks.',
+              'Is browser mein PerformanceObserver longtask supported nahi (Firefox/Safari) — orange areas = humare khud ke blocking chunks.'
+            ));
     }
   }
 
-  const pnl = panel({ title: 'Real browser experiment', kind: 'render', help: 'Ye **simulation nahi** hai: tumhare asli browser tab mein main thread ko busy-loop se block karke `requestAnimationFrame` ke real frame timestamps measure kiye jaate hain.' });
+  const pnl = panel({
+    title: 'Real browser experiment',
+    kind: 'render',
+    help: bi(
+      'This is **not a simulation**: the main thread of your real browser tab is blocked with a busy loop, and the real frame timestamps of `requestAnimationFrame` are measured.',
+      'Ye **simulation nahi** hai: tumhare asli browser tab mein main thread ko busy-loop se block karke `requestAnimationFrame` ke real frame timestamps measure kiye jaate hain.'
+    ),
+  });
   pnl.body.append(h('div', { class: 'col gap-12' },
-      h('div', { class: 'row center gap-8 wrap' }, h('span', { class: 'bx-real-badge' }, 'REAL measurement'), h('span', { class: 'small muted' }, rich('Tumhara browser, tumhara CPU. Pink ball = **JS (rAF) se move** (main thread pe depend), green ball = **CSS animation** (transform → compositor thread, Chromium mein main thread block hone pe bhi chalti rehti hai).'))),
+      h(
+        'div',
+        { class: 'row center gap-8 wrap' },
+        h('span', { class: 'bx-real-badge' }, 'REAL measurement'),
+        h(
+          'span',
+          { class: 'small muted' },
+          rich(
+            L(
+              'Your browser, your CPU. Pink ball = **moved by JS (rAF)** (depends on the main thread), green ball = **CSS animation** (transform → compositor thread; in Chromium it keeps running even while the main thread is blocked).',
+              'Tumhara browser, tumhara CPU. Pink ball = **JS (rAF) se move** (main thread pe depend), green ball = **CSS animation** (transform → compositor thread, Chromium mein main thread block hone pe bhi chalti rehti hai).'
+            )
+          )
+        )
+      ),
       h('div', { class: 'bx-real-form' },
         h('label', null, 'Workload', modeSel),
         h('label', null, 'Block X (ms, max 1000)', blockIn),
@@ -593,8 +795,21 @@ function realExperiment(registerCleanup) {
       status,
       statsBox,
       chartBox,
-      h('div', { class: 'small muted' }, rich('Kya dekhna hai: block ke dauraan **pink ball ruk jati hai** (frames drop), chart mein bars **16.7ms budget line** se upar. "Chunked" mode mein utna hi kaam 10ms tukdon mein — frames chalte rehte hain. Ye sab **real** numbers hain, isliye machine ke hisaab se badlenge.'))));
-  return pnl.root;
+      h(
+        'div',
+        { class: 'small muted' },
+        rich(
+          L(
+            'What to look for: during a block the **pink ball stops** (dropped frames), and the bars in the chart rise above the **16.7ms budget line**. In "Chunked" mode the same amount of work runs in 10ms pieces — frames keep flowing. These are all **real** numbers, so they vary from machine to machine.',
+            'Kya dekhna hai: block ke dauraan **pink ball ruk jati hai** (frames drop), chart mein bars **16.7ms budget line** se upar. "Chunked" mode mein utna hi kaam 10ms tukdon mein — frames chalte rehte hain. Ye sab **real** numbers hain, isliye machine ke hisaab se badlenge.'
+          )
+        )
+      )));
+  if (lastResult) showResult(lastResult);
+  return {
+    root: pnl.root,
+    state: () => ({ mode: modeSel.value, block: Number(blockIn.value), every: Number(everyIn.value), dur: Number(durIn.value), last: lastResult }),
+  };
 }
 
 function chart(frames, longs, budget, dur, ownBlocks) {
@@ -616,5 +831,5 @@ function chart(frames, longs, budget, dur, ownBlocks) {
   kids.push(s('text', { x: W - 8, y: ys(budget) - 4, 'text-anchor': 'end' }, `budget ${budget.toFixed(1)}ms`));
   for (const v of [0, Math.round(maxD / 2), Math.round(maxD)]) kids.push(s('text', { x: 4, y: ys(v) + 3 }, `${v}`));
   for (let t = 0; t <= dur; t += 1000) kids.push(s('text', { x: xs(t), y: H - 5, 'text-anchor': 'middle' }, `${t / 1000}s`));
-  return h('div', null, h('div', { class: 'tiny faint' }, 'Real frame times (har bar = ek frame ka gap, ms). Orange = blocking / long task.'), s('svg', { class: 'bx-chart', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', style: 'height:190px' }, ...kids));
+  return h('div', null, h('div', { class: 'tiny faint' }, L('Real frame times (each bar = the gap of one frame, ms). Orange = blocking / long task.', 'Real frame times (har bar = ek frame ka gap, ms). Orange = blocking / long task.')), s('svg', { class: 'bx-chart', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', style: 'height:190px' }, ...kids));
 }

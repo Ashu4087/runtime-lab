@@ -6,11 +6,12 @@ import fs from 'node:fs';
 import routes from '../../server/routes/v8-lab.js';
 import { validateBody, buildProbe, ALLOWED_FLAGS, MAX_CODE } from '../../server/v8-lab/service.js';
 import { runSnippet, filterSupported, buildPrelude } from '../../server/v8-lab/runner.js';
+import { withLang } from '../../public/shared/i18n.js';
 
 const handler = (method, path) => routes.find((r) => r.method === method && r.path === path).handler;
 
 /** Fake ctx exactly like server.js builds it. */
-async function call(method, path, body) {
+async function call(method, path, body, lang = 'en') {
   let out = null;
   const ctx = {
     req: {},
@@ -18,6 +19,8 @@ async function call(method, path, body) {
     body,
     query: new URLSearchParams(),
     root: process.cwd(),
+    lang,
+    L: (en, hi) => (lang === 'hi' && hi != null ? hi : en),
     json: (obj, status = 200) => (out = { status, body: obj }),
     error: (status, message) => (out = { status, body: { error: message } }),
   };
@@ -32,8 +35,10 @@ test('routes are registered under /api/v8/…', () => {
 test('validation: code / fn / flags', async () => {
   assert.throws(() => validateBody(null), /JSON body/);
   assert.throws(() => validateBody({ code: 42 }), /string/);
-  assert.throws(() => validateBody({ code: '   ' }), /khaali/);
-  assert.throws(() => validateBody({ code: 'x'.repeat(MAX_CODE + 1) }), /bahut bada/);
+  assert.throws(() => validateBody({ code: '   ' }), /empty/);
+  assert.throws(() => validateBody({ code: 'x'.repeat(MAX_CODE + 1) }), /too large/);
+  assert.throws(() => withLang('hi', () => validateBody({ code: '   ' })), /khaali/);
+  assert.throws(() => withLang('hi', () => validateBody({ code: 'x'.repeat(MAX_CODE + 1) })), /bahut bada/);
   assert.throws(() => validateBody({ code: 'a\u0001b' }), /U\+0001/);
   for (const fn of ['a b', '1abc', '--print-bytecode', 'x;rm', 5]) assert.throws(() => validateBody({ code: 'f()', fn }, { needFn: true }), /identifier/, String(fn));
   assert.equal(validateBody({ code: 'f()', fn: '' }, { needFn: true }).fn, '');
@@ -48,6 +53,24 @@ test('validation: code / fn / flags', async () => {
   const syn = await call('POST', '/api/v8/opt-trace', { code: 'function (' });
   assert.equal(syn.status, 422);
   assert.equal(syn.body.syntax.line, 1);
+});
+
+test('language: route messages follow ctx.lang (x-lab-lang header)', async () => {
+  const en = await call('POST', '/api/v8/bytecode', { code: '   ', fn: '' });
+  assert.equal(en.status, 400);
+  assert.equal(en.body.error, 'The code is empty');
+  const hi = await call('POST', '/api/v8/bytecode', { code: '   ', fn: '' }, 'hi');
+  assert.equal(hi.body.error, 'Code khaali hai');
+  const badHi = await call('POST', '/api/v8/natives', { code: 'f()', flags: ['--foo'] }, 'hi');
+  assert.match(badHi.body.error, /^Flag allowed nahi hai: --foo/);
+  const esmEn = await call('POST', '/api/v8/opt-trace', { code: 'import x from "y";' });
+  assert.equal(esmEn.status, 422);
+  assert.match(esmEn.body.error, /remove import\/export/);
+  const esmHi = await call('POST', '/api/v8/opt-trace', { code: 'import x from "y";' }, 'hi');
+  assert.match(esmHi.body.error, /import\/export hata do/);
+  // the language never leaks into the next request (withLang is synchronous and restores)
+  const again = await call('POST', '/api/v8/bytecode', { code: '' });
+  assert.equal(again.body.error, 'The code is empty');
 });
 
 test('probe code is appended after user code and only uses validated identifiers', () => {

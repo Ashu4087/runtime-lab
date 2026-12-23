@@ -1,6 +1,6 @@
 // Fiber tree view: indented layout (scales to big trees) with explicit pointer drawing —
 // solid = .child (parent → first child), dashed = .sibling, faint curve = .return (on hover).
-import { h, s } from '../../../shared/ui.js';
+import { h, s, L, T, bi } from '../../../shared/ui.js';
 import {
   Placement, Update, ChildDeletion, Passive, Ref, ContentReset, Visibility, DidCapture, ShouldCapture, Incomplete,
   HostRoot, HostComponent, HostText, FunctionComponent, SimpleMemoComponent, MemoComponent, ContextProvider, ContextConsumer,
@@ -8,16 +8,16 @@ import {
 } from '../engine/constants.js';
 
 export const FLAG_BADGES = [
-  [Placement, 'P', 'commit', 'Placement — commit mein DOM insert / move hoga'],
-  [Update, 'U', 'commit', 'Update — props/text update ya useLayoutEffect chalega'],
-  [ChildDeletion, 'D', 'err', 'ChildDeletion — iske kuch purane children delete honge (fiber.deletions)'],
-  [Passive, 'E', 'effect', 'Passive — useEffect (cleanup/setup) chalega'],
+  [Placement, 'P', 'commit', bi('Placement — the commit will insert / move the DOM node', 'Placement — commit mein DOM insert / move hoga')],
+  [Update, 'U', 'commit', bi('Update — props/text update, or useLayoutEffect will run', 'Update — props/text update ya useLayoutEffect chalega')],
+  [ChildDeletion, 'D', 'err', bi('ChildDeletion — some of its old children will be deleted (fiber.deletions)', 'ChildDeletion — iske kuch purane children delete honge (fiber.deletions)')],
+  [Passive, 'E', 'effect', bi('Passive — useEffect (cleanup/setup) will run', 'Passive — useEffect (cleanup/setup) chalega')],
   [Ref, 'R', 'webapi', 'Ref — ref attach/detach'],
   [ContentReset, 'C', 'commit', 'ContentReset — text content reset'],
   [Visibility, 'V', 'render', 'Visibility — Offscreen hide/unhide (Suspense)'],
-  [DidCapture, '!', 'warn', 'DidCapture — is boundary ne throw capture kiya'],
-  [ShouldCapture, '?', 'warn', 'ShouldCapture — throw yahan capture hoga'],
-  [Incomplete, '✗', 'err', 'Incomplete — is fiber ne throw kiya (unwind)'],
+  [DidCapture, '!', 'warn', bi('DidCapture — this boundary captured a throw', 'DidCapture — is boundary ne throw capture kiya')],
+  [ShouldCapture, '?', 'warn', bi('ShouldCapture — the throw will be captured here', 'ShouldCapture — throw yahan capture hoga')],
+  [Incomplete, '✗', 'err', bi('Incomplete — this fiber threw (unwind)', 'Incomplete — is fiber ne throw kiya (unwind)')],
 ];
 const LANE_KIND_COLOR = { sync: 'err', continuous: 'macro', default: 'stack', transition: 'webapi', retry: 'micro', idle: 'pending', offscreen: 'pending' };
 export function laneChipKind(lanes) {
@@ -83,8 +83,8 @@ export function fiberTreeView(step, which, o = {}) {
         'div',
         { class: 'rx-ft-empty' },
         which === 'wip'
-          ? 'Abhi koi render nahi chal raha → workInProgress tree nahi hai. (Render shuru hote hi yahan banta dikhega.)'
-          : 'Abhi tak koi tree nahi.'
+          ? L('No render is running right now → there is no workInProgress tree. (As soon as a render starts, you will see it being built here.)', 'Abhi koi render nahi chal raha → workInProgress tree nahi hai. (Render shuru hote hi yahan banta dikhega.)')
+          : L('No tree yet.', 'Abhi tak koi tree nahi.')
       )
     );
     return box;
@@ -188,12 +188,12 @@ export function fiberTreeView(step, which, o = {}) {
     const top = r.i * RH + 2;
     const left = xOf(r);
     if (r.more) {
-      layer.append(h('div', { class: 'rx-ft-row rx-ft-more', style: { top: `${top}px`, left: `${left}px` } }, `… ${r.more} aur siblings (collapsed)`));
+      layer.append(h('div', { class: 'rx-ft-row rx-ft-more', style: { top: `${top}px`, left: `${left}px` } }, L(`… ${r.more} more siblings (collapsed)`, `… ${r.more} aur siblings (collapsed)`)));
       continue;
     }
     if (r.deleted) {
       layer.append(
-        h('div', { class: 'rx-ft-row rx-ft-deleted', style: { top: `${top}px`, left: `${left}px` }, title: 'parent.deletions mein — commit mein ye subtree unmount hoga' }, `✕ ${r.deleted.name} (delete)`)
+        h('div', { class: 'rx-ft-row rx-ft-deleted', style: { top: `${top}px`, left: `${left}px` }, title: L('In parent.deletions — the commit will unmount this subtree', 'parent.deletions mein — commit mein ye subtree unmount hoga') }, `✕ ${r.deleted.name} (delete)`)
       );
       continue;
     }
@@ -214,10 +214,10 @@ export function fiberTreeView(step, which, o = {}) {
     if (which === 'wip' || o.showFlags) {
       for (const [bit, label, kind, tip] of FLAG_BADGES) if (f.flags & bit) badges.push(h('span', { class: `rx-flag k-${kind}`, title: tip }, label));
     }
-    if (f.lanes) badges.push(h('span', { class: `rx-lane k-${laneChipKind(f.lanes)}`, title: `lanes: is fiber pe pending update (${f.lanes})` }, '●'));
-    if (f.childLanes) badges.push(h('span', { class: `rx-lane rx-lane--child k-${laneChipKind(f.childLanes)}`, title: 'childLanes: neeche kisi descendant pe kaam pending hai' }, '○'));
+    if (f.lanes) badges.push(h('span', { class: `rx-lane k-${laneChipKind(f.lanes)}`, title: L(`lanes: pending update on this fiber (${f.lanes})`, `lanes: is fiber pe pending update (${f.lanes})`) }, '●'));
+    if (f.childLanes) badges.push(h('span', { class: `rx-lane rx-lane--child k-${laneChipKind(f.childLanes)}`, title: L('childLanes: some descendant below has pending work', 'childLanes: neeche kisi descendant pe kaam pending hai') }, '○'));
     const tipLines = [`${f.tagName} #${f.id}${f.alt ? ` (alternate #${f.alt})` : ''}`, f.props ? `props: ${f.props}` : ''];
-    if (which === 'wip' && currentIds.has(f.id) && f.tag !== HostRoot) tipLines.push('Ye fiber CURRENT tree ka hi object hai — is subtree pe kaam nahi tha (bailout), isliye clone bhi nahi hua.');
+    if (which === 'wip' && currentIds.has(f.id) && f.tag !== HostRoot) tipLines.push(L('This fiber is the very object from the CURRENT tree — there was no work in this subtree (bailout), so it was not even cloned.', 'Ye fiber CURRENT tree ka hi object hai — is subtree pe kaam nahi tha (bailout), isliye clone bhi nahi hua.'));
     const row = h(
       'div',
       {
@@ -232,7 +232,7 @@ export function fiberTreeView(step, which, o = {}) {
       h('span', { class: 'rx-ft-name' }, fiberLabel(f)),
       f.key != null ? h('span', { class: 'rx-ft-key' }, `key=${f.key}`) : null,
       f.memo ? h('span', { class: 'rx-ft-tag' }, 'memo') : null,
-      f.tag === SuspenseComponent && f.state?.startsWith('SUSP') ? h('span', { class: 'rx-ft-tag k-warn' }, 'fallback') : null,
+      f.tag === SuspenseComponent && String(T(f.state) ?? '').startsWith('SUSP') ? h('span', { class: 'rx-ft-tag k-warn' }, 'fallback') : null,
       f.tag === OffscreenComponent ? h('span', { class: 'rx-ft-tag' }, f.state) : null,
       badges.length ? h('span', { class: 'rx-ft-badges' }, badges) : null
     );
@@ -264,10 +264,10 @@ export function treeLegend() {
     h('span', null, h('i', { class: 'rx-lg-child' }), 'child'),
     h('span', null, h('i', { class: 'rx-lg-sib' }), 'sibling'),
     h('span', null, h('i', { class: 'rx-lg-ret' }), 'return (hover)'),
-    h('span', null, h('b', { class: 'rx-lg-box is-pending' }), 'abhi nahi pahunche'),
-    h('span', null, h('b', { class: 'rx-lg-box is-begun' }), 'beginWork hua'),
-    h('span', null, h('b', { class: 'rx-lg-box is-done' }), 'completeWork hua'),
-    h('span', null, h('b', { class: 'rx-lg-box is-shared' }), 'current se reuse (skip)'),
+    h('span', null, h('b', { class: 'rx-lg-box is-pending' }), L('not reached yet', 'abhi nahi pahunche')),
+    h('span', null, h('b', { class: 'rx-lg-box is-begun' }), L('beginWork done', 'beginWork hua')),
+    h('span', null, h('b', { class: 'rx-lg-box is-done' }), L('completeWork done', 'completeWork hua')),
+    h('span', null, h('b', { class: 'rx-lg-box is-shared' }), L('reused from current (skip)', 'current se reuse (skip)')),
     h('span', null, h('span', { class: 'rx-flag k-commit' }, 'P'), h('span', { class: 'rx-flag k-commit' }, 'U'), h('span', { class: 'rx-flag k-err' }, 'D'), h('span', { class: 'rx-flag k-effect' }, 'E'), 'flags'),
     h('span', null, h('span', { class: 'rx-lane k-err' }, '●'), 'lanes  ', h('span', { class: 'rx-lane k-err' }, '○'), 'childLanes')
   );

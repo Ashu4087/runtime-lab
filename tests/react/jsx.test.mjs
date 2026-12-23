@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transformJSX } from '../../public/modules/react/engine/jsx.js';
+import { T, withLang } from '../../public/shared/i18n.js';
 
 // evaluate compiled `clean` output with a tiny createElement to inspect the structure
 function evalClean(src, scope = {}) {
@@ -103,7 +104,8 @@ function App() { return null; }`);
   assert.match(r.code, /var useS = __React\.useState;/);
   assert.doesNotMatch(r.code, /import /);
   assert.equal(r.warnings.length, 1);
-  assert.match(r.warnings[0].message, /lodash/);
+  assert.match(T(r.warnings[0].message), /^import from 'lodash' ignored — only 'react' \/ 'react-dom' are available/);
+  assert.match(withLang('hi', () => T(r.warnings[0].message)), /ignore kiya — lab mein sirf/);
   assert.equal(r.code.split('\n').length, 5);
 });
 

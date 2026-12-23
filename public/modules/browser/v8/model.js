@@ -13,6 +13,11 @@
 // (≈ bytecode size × invocations, loops too, OSR …) — this model counts calls. It is a simplified model.
 import { Parser } from '../../../vendor/acorn.mjs';
 import { maskNatives } from './source.js';
+import { L, T as tr, bi, withLang } from '../../../shared/i18n.js';
+
+// Language: step titles/texts are recorded as bi(en, hi) values (resolved at render time with T()).
+// `both(fn)` runs a text builder that uses L() once per language → bi(en, hi). Builders must be pure.
+const both = (fn) => bi(withLang('en', fn), withLang('hi', fn));
 
 export const T = Object.freeze({ FEEDBACK: 8, MAGLEV: 400, TURBOFAN: 3000, AFTER_IC: 500, POLY_MAX: 4, TOPLEVEL_FEEDBACK_ITERS: 8 });
 export const SMI_MIN = -(2 ** 30);
@@ -26,8 +31,10 @@ const KINDS = ['PACKED_SMI_ELEMENTS', 'HOLEY_SMI_ELEMENTS', 'PACKED_DOUBLE_ELEME
 const KIND_RANK = { SMI: 0, DOUBLE: 1, ELEMENTS: 2 };
 
 class ModelError extends Error {
+  /** @param {string|{en:string,hi?:string}} message  bilingual text for the UI (bi()) */
   constructor(message, node, kind = 'unsupported') {
-    super(message);
+    super(typeof message === 'string' ? message : message.en);
+    this.text = message;
     this.node = node;
     this.kind = kind;
   }
@@ -309,11 +316,22 @@ class Sim {
     const fnCount = this.fsList.length - 1;
     this.step(ast.body[0] || ast, {
       title: 'Program start: script compile → Ignition bytecode',
-      text:
-        'V8 ne poora script **scan + parse** kiya. Top-level code ka **bytecode** turant bana, lekin andar ke ' +
-        `${fnCount - pife.length} function(s) sirf **pre-parse** hue (lazy parsing) — unka bytecode pehli call pe banega.\n` +
-        (pife.length ? `\`${pife.join('`, `')}\` \`(function …)\` mein hai → **PIFE heuristic** → script ke saath hi **eagerly** compile (bytecode ban gaya, call ho ya na ho).\n` : '') +
-        'Right side: Maps (hidden classes), ICs (feedback), aur tiers dekhte raho.',
+      text: both(
+        () =>
+          L(
+            'V8 **scanned + parsed** the whole script. The top-level code got its **bytecode** right away, but the ' +
+              `${fnCount - pife.length} inner function(s) were only **pre-parsed** (lazy parsing) — their bytecode is built on the first call.\n`,
+            'V8 ne poora script **scan + parse** kiya. Top-level code ka **bytecode** turant bana, lekin andar ke ' +
+              `${fnCount - pife.length} function(s) sirf **pre-parse** hue (lazy parsing) — unka bytecode pehli call pe banega.\n`
+          ) +
+          (pife.length
+            ? L(
+                `\`${pife.join('`, `')}\` is inside \`(function …)\` → **PIFE heuristic** → compiled **eagerly** together with the script (the bytecode exists whether it is called or not).\n`,
+                `\`${pife.join('`, `')}\` \`(function …)\` mein hai → **PIFE heuristic** → script ke saath hi **eagerly** compile (bytecode ban gaya, call ho ya na ho).\n`
+              )
+            : '') +
+          L('Right side: keep an eye on the Maps (hidden classes), ICs (feedback) and tiers.', 'Right side: Maps (hidden classes), ICs (feedback), aur tiers dekhte raho.')
+      ),
       kind: 'stack',
       icon: '🚀',
     });
@@ -326,31 +344,48 @@ class Sim {
         if (c && c.t === 'return') break;
         this.afterTopStatement(st, before);
       }
-      this.step(null, { title: 'Program khatam ✓', text: this.finalSummary(), kind: 'ok', icon: '🏁' }, true);
+      this.step(null, { title: bi('Program finished ✓', 'Program khatam ✓'), text: this.finalSummary(), kind: 'ok', icon: '🏁' }, true);
     } catch (err) {
       if (err instanceof JSThrow) {
         const msg = this.errorText(err.value);
         error = { kind: 'runtime', message: `Uncaught ${msg}`, line: err.node?.loc?.start.line ?? this.lastLine ?? null };
-        this.step(err.node, { title: `Uncaught ${msg}`, text: 'Program yahin ruk gaya (uncaught exception). Pichhle steps mein state dekh sakte ho.', kind: 'err', icon: '💥' }, true);
+        this.step(
+          err.node,
+          {
+            title: `Uncaught ${msg}`,
+            text: bi('The program stopped here (uncaught exception). You can still inspect the state in the earlier steps.', 'Program yahin ruk gaya (uncaught exception). Pichhle steps mein state dekh sakte ho.'),
+            kind: 'err',
+            icon: '💥',
+          },
+          true
+        );
       } else if (err instanceof ModelError) {
-        error = { kind: err.kind, message: err.message, line: err.node?.loc?.start.line ?? null };
-        this.step(err.node, { title: err.kind === 'limit' ? 'Simulation limit' : 'Model mein supported nahi', text: err.message, kind: 'warn', icon: '🚧' }, true);
+        // message is bi(en, hi) → resolve with T() in the UI
+        error = { kind: err.kind, message: err.text, line: err.node?.loc?.start.line ?? null };
+        this.step(err.node, { title: err.kind === 'limit' ? 'Simulation limit' : bi('Not supported by the model', 'Model mein supported nahi'), text: err.text, kind: 'warn', icon: '🚧' }, true);
       } else throw err;
     }
     return { ok: !error, error, steps: this.steps, events: this.events, console: this.console, capped: this.capped, thresholds: T, options: { ...this.opts } };
   }
 
   finalSummary() {
-    const lines = [];
-    for (const fs of this.fsList) {
-      if (fs.top) continue;
-      const t = fs.calls ? `${fs.calls} calls → **${tierLabel(fs.tier)}**` : fs.pife ? 'kabhi call nahi hua, phir bhi **eagerly compiled** (PIFE heuristic)' : 'kabhi call nahi hua → bytecode bana hi nahi (lazy)';
-      lines.push(`\`${fs.name}\`: ${t}${fs.deopts.length ? ` (deopts: ${fs.deopts.map((d) => d.reason).join(', ')})` : ''}`);
-    }
     const objMaps = this.maps.list.filter((m) => !m.hidden && !m.isArray).length;
     const arrMaps = this.maps.list.filter((m) => m.isArray).length;
-    lines.push(`Hidden classes bane: ${objMaps} object Map(s)${arrMaps ? ` + ${arrMaps} array Map(s) (elements kinds)` : ''}.`);
-    return lines.join('\n');
+    return both(() => {
+      const lines = [];
+      for (const fs of this.fsList) {
+        if (fs.top) continue;
+        const t = fs.calls
+          ? `${fs.calls} calls → **${tierLabel(fs.tier)}**`
+          : fs.pife
+            ? L('never called, but still **eagerly compiled** (PIFE heuristic)', 'kabhi call nahi hua, phir bhi **eagerly compiled** (PIFE heuristic)')
+            : L('never called → no bytecode was ever built (lazy)', 'kabhi call nahi hua → bytecode bana hi nahi (lazy)');
+        lines.push(`\`${fs.name}\`: ${t}${fs.deopts.length ? ` (deopts: ${fs.deopts.map((d) => d.reason).join(', ')})` : ''}`);
+      }
+      const arr = arrMaps ? ` + ${arrMaps} array Map(s) (elements kinds)` : '';
+      lines.push(L(`Hidden classes created: ${objMaps} object Map(s)${arr}.`, `Hidden classes bane: ${objMaps} object Map(s)${arr}.`));
+      return lines.join('\n');
+    });
   }
 
   /* ---------------------------------------------------------------- steps & events */
@@ -445,35 +480,48 @@ class Sim {
     const isLoop = /^(For|ForOf|ForIn|While|DoWhile)Statement$/.test(st.type);
     if (isLoop) {
       const hot = this.fsList.filter((f) => !f.top && f.calls > 0);
+      const iters = this.lastLoopIters ?? '?';
+      const hotText = hot.length ? hot.map((f) => `\`${f.name}\`: ${f.calls} calls → ${tierLabel(f.tier)}`).join(' · ') : '';
       this.step(st, {
-        title: `Loop khatam (line ${st.loc.start.line}–${st.loc.end.line})`,
-        text:
-          `Top-level loop ne ${this.lastLoopIters ?? '?'} iterations chalaye. ` +
-          (hot.length ? hot.map((f) => `\`${f.name}\`: ${f.calls} calls → ${tierLabel(f.tier)}`).join(' · ') : '') +
-          '\n(Model loops ko OSR se optimize nahi karta; real V8 hot top-level loop ko **OSR** se TurboFan kar deta hai — Real tab ke timeline mein "OSR" dekho.)',
+        title: bi(`Loop finished (line ${st.loc.start.line}–${st.loc.end.line})`, `Loop khatam (line ${st.loc.start.line}–${st.loc.end.line})`),
+        text: both(
+          () =>
+            L(`The top-level loop ran ${iters} iterations. `, `Top-level loop ne ${iters} iterations chalaye. `) +
+            hotText +
+            L(
+              '\n(The model does not optimize loops with OSR; real V8 switches a hot top-level loop to TurboFan with **OSR** — look for "OSR" in the Real tab timeline.)',
+              '\n(Model loops ko OSR se optimize nahi karta; real V8 hot top-level loop ko **OSR** se TurboFan kar deta hai — Real tab ke timeline mein "OSR" dekho.)'
+            )
+        ),
         kind: 'stack',
         icon: '🔁',
       });
       return;
     }
     if (this.steps.length !== before) return;
-    let text = 'Is line se koi naya hidden class / IC / tier event nahi hua.';
-    let title = `Line ${st.loc.start.line} execute hui`;
+    let text = bi('This line caused no new hidden class / IC / tier event.', 'Is line se koi naya hidden class / IC / tier event nahi hua.');
+    let title = bi(`Line ${st.loc.start.line} executed`, `Line ${st.loc.start.line} execute hui`);
     if (st.type === 'FunctionDeclaration') {
-      title = `function ${st.id.name} — hoisted, abhi lazy`;
-      text = `Function declaration **hoist** ho chuki thi (scope ke start pe). Iski body abhi sirf **pre-parsed** hai — bytecode pehli call pe banega (lazy compilation).`;
+      title = bi(`function ${st.id.name} — hoisted, still lazy`, `function ${st.id.name} — hoisted, abhi lazy`);
+      text = bi(
+        'The function declaration was already **hoisted** (at the start of the scope). Its body is only **pre-parsed** so far — the bytecode is built on the first call (lazy compilation).',
+        `Function declaration **hoist** ho chuki thi (scope ke start pe). Iski body abhi sirf **pre-parsed** hai — bytecode pehli call pe banega (lazy compilation).`
+      );
     } else if (st.type === 'ClassDeclaration') {
-      title = `class ${st.id.name} — prototype + methods bane`;
-      text = 'Class ka constructor function aur prototype object bana. Methods bhi lazy compile honge (pehli call pe).';
+      title = bi(`class ${st.id.name} — prototype + methods created`, `class ${st.id.name} — prototype + methods bane`);
+      text = bi(
+        'The class constructor function and the prototype object were created. Methods are compiled lazily too (on their first call).',
+        'Class ka constructor function aur prototype object bana. Methods bhi lazy compile honge (pehli call pe).'
+      );
     } else if (st.type === 'VariableDeclaration') {
-      const parts = [];
+      const vals = [];
       for (const d of st.declarations) {
         if (d.id.type !== 'Identifier') continue;
         const b = this.bindingsTop.vars.get(d.id.name);
         if (!b) continue;
-        parts.push(`\`${d.id.name}\` = ${this.fmt(b.value, 1).slice(0, 40)} → ${valueRepr(b.value)}`);
+        vals.push([d.id.name, b.value]);
       }
-      if (parts.length) text = parts.join('\n');
+      if (vals.length) text = both(() => vals.map(([n, v]) => `\`${n}\` = ${this.fmt(v, 1).slice(0, 40)} → ${valueRepr(v)}`).join('\n'));
     }
     this.step(st, { title, text, kind: 'stack', icon: '➡️' });
   }
@@ -522,7 +570,10 @@ class Sim {
       fs.tier = 'IGNITION';
       this.event(fs.node, 'compile', {
         title: `Lazy compile: \`${nm}\` → Ignition bytecode`,
-        text: `\`${nm}\` **pehli baar** call hua (line ${callNode?.loc?.start.line ?? '?'}). Ab tak ye sirf pre-parsed tha; ab V8 ne iski body ka **full parse → AST → Ignition bytecode** banaya. Ignition ek register machine hai jismein ek **accumulator** register hota hai.\nReal tab → **Bytecode** mein \`${nm}\` ka asli bytecode dekho.`,
+        text: bi(
+          `\`${nm}\` was called for the **first time** (line ${callNode?.loc?.start.line ?? '?'}). Until now it was only pre-parsed; now V8 did the **full parse → AST → Ignition bytecode** for its body. Ignition is a register machine with one **accumulator** register.\nSee the real bytecode of \`${nm}\` in Real tab → **Bytecode**.`,
+          `\`${nm}\` **pehli baar** call hua (line ${callNode?.loc?.start.line ?? '?'}). Ab tak ye sirf pre-parsed tha; ab V8 ne iski body ka **full parse → AST → Ignition bytecode** banaya. Ignition ek register machine hai jismein ek **accumulator** register hota hai.\nReal tab → **Bytecode** mein \`${nm}\` ka asli bytecode dekho.`
+        ),
         kind: 'stack',
         icon: '🧩',
         focus,
@@ -542,12 +593,18 @@ class Sim {
     }
   }
 
+  /** @param {string|{en:string,hi:string}} why */
   allocateFeedback(fs, why) {
     fs.feedback = true;
     const nm = fs.name;
     this.event(fs.node, 'feedback', {
-      title: `Feedback vector allocate hua: \`${nm}\``,
-      text: `${why} ke baad V8 ne \`${nm}\` ke liye **feedback vector** banaya (lazy feedback allocation, \`--invocation-count-for-feedback-allocation=8\`). Ab har property access, operator aur call apne **slot** mein type/shape feedback record karega. Isse pehle ke runs ka feedback record nahi hua!`,
+      title: bi(`Feedback vector allocated: \`${nm}\``, `Feedback vector allocate hua: \`${nm}\``),
+      text: both(() =>
+        L(
+          `After ${tr(why)}, V8 created a **feedback vector** for \`${nm}\` (lazy feedback allocation, \`--invocation-count-for-feedback-allocation=8\`). From now on every property access, operator and call records type/shape feedback in its own **slot**. Runs before this point recorded no feedback!`,
+          `${tr(why)} ke baad V8 ne \`${nm}\` ke liye **feedback vector** banaya (lazy feedback allocation, \`--invocation-count-for-feedback-allocation=8\`). Ab har property access, operator aur call apne **slot** mein type/shape feedback record karega. Isse pehle ke runs ka feedback record nahi hua!`
+        )
+      ),
       kind: 'stack',
       icon: '📒',
       focus: { fn: fs.id },
@@ -562,7 +619,10 @@ class Sim {
       if (fs.tier === 'IGNITION') fs.tier = 'SPARKPLUG';
       this.event(fs.node, 'sparkplug', {
         title: `Sparkplug: \`${nm}\` → baseline machine code`,
-        text: `**Sparkplug** (baseline compiler) ne bytecode ko **bina optimization** seedha machine code mein translate kiya — interpreter ka dispatch overhead khatam, feedback collection same. (Simplified: real V8 functions ko **batch** mein compile karta hai jab batch budget bhar jaye — Real tab mein \`--trace-baseline-batch-compilation\` on karke dekho.)`,
+        text: bi(
+          `**Sparkplug** (the baseline compiler) translated the bytecode straight into machine code **without optimization** — the interpreter's dispatch overhead is gone, feedback collection stays the same. (Simplified: real V8 compiles functions in **batches** once the batch budget fills up — turn on \`--trace-baseline-batch-compilation\` in the Real tab to see it.)`,
+          `**Sparkplug** (baseline compiler) ne bytecode ko **bina optimization** seedha machine code mein translate kiya — interpreter ka dispatch overhead khatam, feedback collection same. (Simplified: real V8 functions ko **batch** mein compile karta hai jab batch budget bhar jaye — Real tab mein \`--trace-baseline-batch-compilation\` on karke dekho.)`
+        ),
         kind: 'stack',
         icon: '⚡',
         focus: { fn: fs.id },
@@ -576,18 +636,26 @@ class Sim {
     const lines = [];
     for (const s of fs.sites.values()) {
       assumptions.set(s.key, { maps: s.maps.slice(), mega: s.mega, hint: s.hint, executed: s.executed, targets: s.targets ? s.targets.slice() : null, oob: s.oob });
-      if (lines.length < 6) lines.push(describeAssumption(s, this));
+      if (lines.length < 6) lines.push(both(() => describeAssumption(s, this)));
     }
     fs.optimized = { tier, assumptions, atCall: fs.calls };
     fs.tier = tier;
     const nm = fs.name;
     const isTF = tier === 'TURBOFAN';
     this.event(fs.node, isTF ? 'turbofan' : 'maglev', {
-      title: `${isTF ? 'TurboFan' : 'Maglev'} ne \`${nm}\` optimize kiya (${reason})`,
-      text:
-        `\`${nm}\` ${fs.calls} calls ke baad **${reason}** → ${isTF ? '**TurboFan** (top-tier optimizing JIT: inlining, escape analysis, type specialization)' : '**Maglev** (mid-tier optimizing JIT — Chrome mein ON; is lab ke Node 22 build mein Maglev compiled hi nahi hai)'} ne feedback ko **assumptions** bana ke fast machine code banaya:\n` +
-        (lines.length ? lines.map((l) => `• ${l}`).join('\n') : '• (koi IC site nahi)') +
-        `\nAssumption tooti → **deopt**. ${isTF ? 'Real tab → timeline mein `marking … for optimization to TURBOFAN, reason: hot and stable` dekho.' : ''}`,
+      title: bi(`${isTF ? 'TurboFan' : 'Maglev'} optimized \`${nm}\` (${reason})`, `${isTF ? 'TurboFan' : 'Maglev'} ne \`${nm}\` optimize kiya (${reason})`),
+      text: both(
+        () =>
+          L(
+            `\`${nm}\` after ${fs.calls} calls: **${reason}** → ${isTF ? '**TurboFan** (top-tier optimizing JIT: inlining, escape analysis, type specialization)' : "**Maglev** (mid-tier optimizing JIT — ON in Chrome; this lab's Node 22 build does not even include Maglev)"} turned the feedback into **assumptions** and generated fast machine code:\n`,
+            `\`${nm}\` ${fs.calls} calls ke baad **${reason}** → ${isTF ? '**TurboFan** (top-tier optimizing JIT: inlining, escape analysis, type specialization)' : '**Maglev** (mid-tier optimizing JIT — Chrome mein ON; is lab ke Node 22 build mein Maglev compiled hi nahi hai)'} ne feedback ko **assumptions** bana ke fast machine code banaya:\n`
+          ) +
+          (lines.length ? lines.map((l) => `• ${tr(l)}`).join('\n') : L('• (no IC sites)', '• (koi IC site nahi)')) +
+          L(
+            `\nIf an assumption breaks → **deopt**. ${isTF ? 'Real tab → look for `marking … for optimization to TURBOFAN, reason: hot and stable` in the timeline.' : ''}`,
+            `\nAssumption tooti → **deopt**. ${isTF ? 'Real tab → timeline mein `marking … for optimization to TURBOFAN, reason: hot and stable` dekho.' : ''}`
+          )
+      ),
       kind: 'ok',
       icon: isTF ? '🚀' : '🛠️',
       focus: { fn: fs.id },
@@ -607,11 +675,22 @@ class Sim {
     const nm = fs.name;
     this.event(node, 'deopt', {
       title: `⚠️ Deopt: \`${nm}\` — ${reason}`,
-      text:
-        `\`${site.label}\` (line ${site.line}) pe optimized (${from === 'MAGLEV' ? 'Maglev' : 'TurboFan'}) code ki assumption **tooti**: **${reason}**.\n` +
-        `${deoptWhy(reason, site, this)}\n` +
-        `V8 ne optimized frame ko interpreter frame mein translate kiya (**deopt-eager**), execution **Ignition/Sparkplug** mein continue. Feedback ab update hoga aur baad mein (hot hone pe) naye, zyada general feedback ke saath re-optimize ho sakta hai.\n` +
-        'Real tab mein `--trace-deopt` ke saath yahi `[bailout (kind: deopt-eager, reason: …)]` line dikhegi.',
+      text: both(() => {
+        const tierName = from === 'MAGLEV' ? 'Maglev' : 'TurboFan';
+        return (
+          L(
+            `The optimized (${tierName}) code's assumption at \`${site.label}\` (line ${site.line}) **broke**: **${reason}**.\n`,
+            `\`${site.label}\` (line ${site.line}) pe optimized (${tierName}) code ki assumption **tooti**: **${reason}**.\n`
+          ) +
+          `${deoptWhy(reason, site, this)}\n` +
+          L(
+            'V8 translated the optimized frame into an interpreter frame (**deopt-eager**); execution continues in **Ignition/Sparkplug**. The feedback is updated now, and later (once it is hot again) the function can be re-optimized with the new, more general feedback.\n' +
+              'In the Real tab, `--trace-deopt` prints exactly this `[bailout (kind: deopt-eager, reason: …)]` line.',
+            `V8 ne optimized frame ko interpreter frame mein translate kiya (**deopt-eager**), execution **Ignition/Sparkplug** mein continue. Feedback ab update hoga aur baad mein (hot hone pe) naye, zyada general feedback ke saath re-optimize ho sakta hai.\n` +
+              'Real tab mein `--trace-deopt` ke saath yahi `[bailout (kind: deopt-eager, reason: …)]` line dikhegi.'
+          )
+        );
+      }),
       kind: 'err',
       icon: '💥',
       focus: { fn: fs.id, site: site.key },
@@ -665,7 +744,7 @@ class Sim {
     fs.nextCheck = Math.max(fs.nextCheck, fs.calls + T.AFTER_IC);
     this.event(node, 'ic', {
       title: `IC \`${s.label}\`: ${before} → ${after}${after === 'polymorphic' ? ` (${s.maps.length} maps)` : ''}`,
-      text: icText(s, before, after, map, this),
+      text: both(() => icText(s, before, after, map, this)),
       kind: IC_KIND[after],
       icon: after === 'megamorphic' ? '🌀' : after === 'polymorphic' ? '🔀' : '🎯',
       focus: { site: s.key, map: map.id, fn: fs.id },
@@ -701,7 +780,7 @@ class Sim {
     fs.nextCheck = Math.max(fs.nextCheck, fs.calls + T.AFTER_IC);
     this.event(node, 'binop', {
       title: `Type feedback \`${s.label}\`: ${before} → ${after}`,
-      text: binText(s, before, after, a, b, op),
+      text: both(() => binText(s, before, after, a, b, op)),
       kind: after === 'SignedSmall' ? 'ok' : after === 'Any' ? 'err' : 'warn',
       icon: '🔢',
       focus: { site: s.key, fn: fs.id },
@@ -736,8 +815,8 @@ class Sim {
   newObjectLiteral(node, scope) {
     const keys = [];
     for (const p of node.properties) {
-      if (p.type !== 'Property' || p.computed) throw new ModelError('Model sirf simple object literal keys support karta hai (no spread / computed keys). Real V8 tab use karo.', p);
-      if (p.kind !== 'init') throw new ModelError('Getters/setters model mein supported nahi.', p);
+      if (p.type !== 'Property' || p.computed) throw new ModelError(bi('The model only supports simple object literal keys (no spread / computed keys). Use the Real V8 tab.', 'Model sirf simple object literal keys support karta hai (no spread / computed keys). Real V8 tab use karo.'), p);
+      if (p.kind !== 'init') throw new ModelError(bi('Getters/setters are not supported by the model.', 'Getters/setters model mein supported nahi.'), p);
       keys.push(keyName(p.key));
     }
     const named = keys.filter((k) => !isIndexKey(k));
@@ -771,15 +850,21 @@ class Sim {
       if (!named.length) {
         this.event(node, rootIsNew ? 'map-new' : 'map-reuse', {
           title: `Empty literal {} → Object root Map M${map.id}`,
-          text: `\`{}\` ka Map = **Object function ka initial map** (root, koi property nahi) — isme **4 in-object slots** pehle se reserve hote hain, taaki baad mein add hone wali pehli 4 properties object ke andar hi fit ho jaayein. ${rootIsNew ? '' : `Ye root Map pehle se bana hua tha (${map.count - 1} aur object(s) bhi isse shuru hue).`}`,
+          text: bi(
+            `The Map of \`{}\` = **the Object function's initial map** (root, no properties) — it reserves **4 in-object slots** up front, so the first 4 properties added later still fit inside the object. ${rootIsNew ? '' : `This root Map already existed (${map.count - 1} other object(s) started from it too).`}`,
+            `\`{}\` ka Map = **Object function ka initial map** (root, koi property nahi) — isme **4 in-object slots** pehle se reserve hote hain, taaki baad mein add hone wali pehli 4 properties object ke andar hi fit ho jaayein. ${rootIsNew ? '' : `Ye root Map pehle se bana hua tha (${map.count - 1} aur object(s) bhi isse shuru hue).`}`
+          ),
           kind: 'heap',
           icon: '🧱',
           focus: { map: map.id, obj: obj.id },
         });
       } else if (created.length) {
         this.event(node, 'map-new', {
-          title: `Object literal → naya hidden class M${map.id}`,
-          text: `\`${this.src(node, 40)}\` pehli baar chala. V8 ne **${root.rootLabel}** se transitions banaye: ${chain}.\nIs shape (same properties, **same order**) wala har object ab **M${map.id}** share karega. Properties map mein nahi, object ke **in-object slots** mein hain; Map sirf *layout* batata hai (x → field 0, …).`,
+          title: bi(`Object literal → new hidden class M${map.id}`, `Object literal → naya hidden class M${map.id}`),
+          text: bi(
+            `\`${this.src(node, 40)}\` ran for the first time. V8 created transitions from **${root.rootLabel}**: ${chain}.\nEvery object with this shape (same properties, **same order**) will now share **M${map.id}**. The property values are not in the Map but in the object's **in-object slots**; the Map only describes the *layout* (x → field 0, …).`,
+            `\`${this.src(node, 40)}\` pehli baar chala. V8 ne **${root.rootLabel}** se transitions banaye: ${chain}.\nIs shape (same properties, **same order**) wala har object ab **M${map.id}** share karega. Properties map mein nahi, object ke **in-object slots** mein hain; Map sirf *layout* batata hai (x → field 0, …).`
+          ),
           kind: 'heap',
           icon: '🧱',
           focus: { map: map.id, obj: obj.id },
@@ -787,7 +872,10 @@ class Sim {
       } else {
         this.event(node, 'map-reuse', {
           title: `Object literal → existing Map M${map.id} reuse`,
-          text: `\`${this.src(node, 40)}\` ka shape pehle bane objects jaisa hai (${chain}) → koi naya Map nahi, seedha **M${map.id}** (${others} aur object(s) bhi isi Map pe). Same Map = ICs monomorphic reh sakte hain. Real tab → Shapes: \`%HaveSameMap\` = true.`,
+          text: bi(
+            `\`${this.src(node, 40)}\` has the same shape as earlier objects (${chain}) → no new Map, straight to **M${map.id}** (${others} other object(s) are on this Map too). Same Map = ICs can stay monomorphic. Real tab → Shapes: \`%HaveSameMap\` = true.`,
+            `\`${this.src(node, 40)}\` ka shape pehle bane objects jaisa hai (${chain}) → koi naya Map nahi, seedha **M${map.id}** (${others} aur object(s) bhi isi Map pe). Same Map = ICs monomorphic reh sakte hain. Real tab → Shapes: \`%HaveSameMap\` = true.`
+          ),
           kind: 'heap',
           icon: '♻️',
           focus: { map: map.id, obj: obj.id },
@@ -803,7 +891,7 @@ class Sim {
       if (e === null) els.push(HOLE);
       else if (e.type === 'SpreadElement') {
         const v = this.eval(e.argument, scope);
-        if (!(v instanceof MObj) || !v.elements) throw new ModelError('Spread sirf arrays ke saath supported hai (model).', e);
+        if (!(v instanceof MObj) || !v.elements) throw new ModelError(bi('The model supports spread only with arrays.', 'Spread sirf arrays ke saath supported hai (model).'), e);
         for (const x of v.elements) els.push(x === HOLE ? undefined : x);
       } else els.push(this.eval(e, scope));
     }
@@ -814,7 +902,12 @@ class Sim {
       const k = arr.map.elementsKind;
       this.event(node, 'elements', {
         title: `Array literal → ${k}`,
-        text: `\`${this.src(node, 40)}\` → elements kind **${k}**. ${kindExplain(k)}\nSabhi arrays jinka kind same hai woh ek hi Array Map share karte hain (elements kind Map mein encoded hai).`,
+        text: both(() =>
+          L(
+            `\`${this.src(node, 40)}\` → elements kind **${k}**. ${kindExplain(k)}\nAll arrays with the same kind share one Array Map (the elements kind is encoded in the Map).`,
+            `\`${this.src(node, 40)}\` → elements kind **${k}**. ${kindExplain(k)}\nSabhi arrays jinka kind same hai woh ek hi Array Map share karte hain (elements kind Map mein encoded hai).`
+          )
+        ),
         kind: 'heap',
         icon: '📦',
         focus: { map: arr.map.id, obj: arr.id },
@@ -844,7 +937,7 @@ class Sim {
   storeElement(arr, index, value, node) {
     const from = arr.map.elementsKind;
     const len = arr.elements.length;
-    if (index > len + 1024) throw new ModelError('Bahut sparse array (dictionary elements) model mein supported nahi.', node);
+    if (index > len + 1024) throw new ModelError(bi('Very sparse arrays (dictionary elements) are not supported by the model.', 'Bahut sparse array (dictionary elements) model mein supported nahi.'), node);
     let holey = from.startsWith('HOLEY');
     if (index > len) {
       for (let i = len; i < index; i++) arr.elements.push(HOLE);
@@ -853,9 +946,21 @@ class Sim {
     arr.elements[index] = value;
     const rank = Math.max(KIND_RANK[baseOf(from)], KIND_RANK[valueKind(value)]);
     const to = kindName(rank, holey);
-    if (to !== from) this.elementsTransition(arr, from, to, node, index > len ? `index ${index} pe likha jabki length ${len} thi → beech mein **holes**` : `\`${this.fmt(value, 1)}\` (${valueRepr(value)}) store hua`);
+    if (to !== from)
+      this.elementsTransition(
+        arr,
+        from,
+        to,
+        node,
+        both(() =>
+          index > len
+            ? L(`wrote index ${index} while the length was ${len} → **holes** in between`, `index ${index} pe likha jabki length ${len} thi → beech mein **holes**`)
+            : L(`stored \`${this.fmt(value, 1)}\` (${valueRepr(value)})`, `\`${this.fmt(value, 1)}\` (${valueRepr(value)}) store hua`)
+        )
+      );
   }
 
+  /** @param {string|{en:string,hi:string}} why */
   elementsTransition(arr, from, to, node, why) {
     this.maps.setMap(arr, this.maps.arrayMap(to));
     const key = `ek:${node?.start}:${from}:${to}`;
@@ -863,7 +968,12 @@ class Sim {
     this.once.add(key);
     this.event(node, 'elements', {
       title: `Elements kind: ${from} → ${to}`,
-      text: `${why} → array ka elements kind **${from} → ${to}** ho gaya (naya Array Map). ${kindExplain(to)}\nYe transition **one-way** hai: array kabhi wapas zyada specific kind (e.g. SMI) mein nahi jaata, chahe value hata do.`,
+      text: both(() =>
+        L(
+          `${tr(why)} → the array's elements kind changed **${from} → ${to}** (new Array Map). ${kindExplain(to)}\nThis transition is **one-way**: the array never goes back to a more specific kind (e.g. SMI), even if you remove the value.`,
+          `${tr(why)} → array ka elements kind **${from} → ${to}** ho gaya (naya Array Map). ${kindExplain(to)}\nYe transition **one-way** hai: array kabhi wapas zyada specific kind (e.g. SMI) mein nahi jaata, chahe value hata do.`
+        )
+      ),
       kind: to.startsWith('HOLEY') ? 'warn' : 'heap',
       icon: '📦',
       focus: { map: arr.map.id, obj: arr.id },
@@ -885,14 +995,25 @@ class Sim {
     this.once.add(key);
     const backing = prop.location !== 'in-object';
     this.event(node, t.created ? 'transition-new' : 'transition-reuse', {
-      title: t.created ? `+${name}: transition M${from.id} → M${t.map.id} (naya)` : `+${name}: existing transition M${from.id} → M${t.map.id}`,
-      text:
-        (t.created
-          ? `Object mein naya property \`${name}\` add hua → V8 ne **M${from.id}** se naya Map **M${t.map.id}** banaya (back pointer → M${from.id}) aur transition \`+${name}\` record kiya.`
-          : `\`${name}\` add hua — par M${from.id} pe \`+${name}\` ka transition **pehle se tha**, isliye object seedha **M${t.map.id}** pe chala gaya. Same order mein same properties = **same hidden class** (sharing).`) +
-        (backing
-          ? `\n⚠️ In-object slots (${from.inobject}) bhar chuke the → \`${name}\` **${prop.location}** (out-of-object **backing store**) mein gaya: access mein ek extra pointer hop.`
-          : `\n\`${name}\` → field ${prop.field}, **in-object** slot (sabse fast access).`),
+      title: t.created ? bi(`+${name}: transition M${from.id} → M${t.map.id} (new)`, `+${name}: transition M${from.id} → M${t.map.id} (naya)`) : `+${name}: existing transition M${from.id} → M${t.map.id}`,
+      text: both(
+        () =>
+          (t.created
+            ? L(
+                `A new property \`${name}\` was added → V8 created a new Map **M${t.map.id}** from **M${from.id}** (back pointer → M${from.id}) and recorded the transition \`+${name}\`.`,
+                `Object mein naya property \`${name}\` add hua → V8 ne **M${from.id}** se naya Map **M${t.map.id}** banaya (back pointer → M${from.id}) aur transition \`+${name}\` record kiya.`
+              )
+            : L(
+                `\`${name}\` was added — but M${from.id} **already had** a \`+${name}\` transition, so the object moved straight to **M${t.map.id}**. Same properties in the same order = **the same hidden class** (sharing).`,
+                `\`${name}\` add hua — par M${from.id} pe \`+${name}\` ka transition **pehle se tha**, isliye object seedha **M${t.map.id}** pe chala gaya. Same order mein same properties = **same hidden class** (sharing).`
+              )) +
+          (backing
+            ? L(
+                `\n⚠️ The in-object slots (${from.inobject}) were full → \`${name}\` went to **${prop.location}** (the out-of-object **backing store**): one extra pointer hop on every access.`,
+                `\n⚠️ In-object slots (${from.inobject}) bhar chuke the → \`${name}\` **${prop.location}** (out-of-object **backing store**) mein gaya: access mein ek extra pointer hop.`
+              )
+            : L(`\n\`${name}\` → field ${prop.field}, an **in-object** slot (fastest access).`, `\n\`${name}\` → field ${prop.field}, **in-object** slot (sabse fast access).`))
+      ),
       kind: 'heap',
       icon: '➕',
       focus: { map: t.map.id, obj: obj.id },
@@ -907,7 +1028,7 @@ class Sim {
         obj.elements[i] = HOLE;
         const from = obj.map.elementsKind;
         const to = kindName(KIND_RANK[baseOf(from)], true);
-        if (to !== from) this.elementsTransition(obj, from, to, node, `\`delete arr[${i}]\` → hole bana`);
+        if (to !== from) this.elementsTransition(obj, from, to, node, bi(`\`delete arr[${i}]\` → created a hole`, `\`delete arr[${i}]\` → hole bana`));
       }
       return true;
     }
@@ -924,10 +1045,14 @@ class Sim {
     obj.dict = true;
     this.event(node, 'dict', {
       title: `delete → dictionary mode (M${from.id} → M${dm.id} dictionary)`,
-      text:
+      text: bi(
+        `\`${this.src(node, 30)}\` put the object into **dictionary (slow) mode**: the properties now live in a hash table (**NameDictionary**), not at fixed offsets. The Map no longer describes the layout → ICs cannot use the "load from a field offset" fast path, and TurboFan's shape-based optimizations mostly go away.\n` +
+          `Verified: on Node 22/24 (V8 12/13) \`%HasFastProperties\` → false **even when the last-added property is deleted**. (In Node 18 / V8 10.2 deleting the last property **rolled back** the map.)\n` +
+          'Tip: use `obj.z = undefined` instead of `delete` — the Map stays the same. Real tab → Shapes: look for "DictionaryProperties".',
         `\`${this.src(node, 30)}\` ne object ko **dictionary (slow) mode** mein daal diya: properties ab ek hash table (**NameDictionary**) mein hain, fixed offsets nahi. Map ab layout describe nahi karta → ICs "field offset se load" wala fast path use nahi kar sakte, aur TurboFan ki shape-based optimizations kam ho jaati hain.\n` +
-        `Verified: Node 22/24 (V8 12/13) pe **last-added property delete karne pe bhi** \`%HasFastProperties\` → false. (Node 18 / V8 10.2 mein last property ka map **rollback** ho jaata tha.)\n` +
-        'Tip: `delete` ki jagah `obj.z = undefined` karo — Map same rehta hai. Real tab → Shapes mein "DictionaryProperties" dekho.',
+          `Verified: Node 22/24 (V8 12/13) pe **last-added property delete karne pe bhi** \`%HasFastProperties\` → false. (Node 18 / V8 10.2 mein last property ka map **rollback** ho jaata tha.)\n` +
+          'Tip: `delete` ki jagah `obj.z = undefined` karo — Map same rehta hai. Real tab → Shapes mein "DictionaryProperties" dekho.'
+      ),
       kind: 'warn',
       icon: '🐢',
       focus: { map: dm.id, obj: obj.id },
@@ -1006,7 +1131,7 @@ class Sim {
           for (let i = obj.elements.length; i < n; i++) obj.elements.push(HOLE);
           const from = obj.map.elementsKind;
           const to = kindName(KIND_RANK[baseOf(from)], true);
-          if (to !== from) this.elementsTransition(obj, from, to, node, `\`length\` badha ke ${n} kiya → holes`);
+          if (to !== from) this.elementsTransition(obj, from, to, node, bi(`increased \`length\` to ${n} → holes`, `\`length\` badha ke ${n} kiya → holes`));
         }
         return value;
       }
@@ -1060,7 +1185,7 @@ class Sim {
   }
 
   makeClass(node, scope) {
-    if (node.superClass) throw new ModelError('`class … extends` model mein supported nahi (Real V8 tab use karo).', node);
+    if (node.superClass) throw new ModelError(bi('`class … extends` is not supported by the model (use the Real V8 tab).', '`class … extends` model mein supported nahi (Real V8 tab use karo).'), node);
     const name = node.id?.name || '(anonymous class)';
     let ctorNode = null;
     const methods = [];
@@ -1068,14 +1193,14 @@ class Sim {
     const statics = [];
     for (const el of node.body.body) {
       if (el.type === 'MethodDefinition') {
-        if (el.computed || el.key.type !== 'Identifier') throw new ModelError('Computed method names model mein supported nahi.', el);
+        if (el.computed || el.key.type !== 'Identifier') throw new ModelError(bi('Computed method names are not supported by the model.', 'Computed method names model mein supported nahi.'), el);
         if (el.kind === 'constructor') ctorNode = el.value;
         else if (el.kind === 'method') (el.static ? statics : methods).push(el);
-        else throw new ModelError('Class getters/setters model mein supported nahi.', el);
+        else throw new ModelError(bi('Class getters/setters are not supported by the model.', 'Class getters/setters model mein supported nahi.'), el);
       } else if (el.type === 'PropertyDefinition') {
-        if (el.static || el.computed || el.key.type !== 'Identifier') throw new ModelError('Sirf simple instance fields (`x = 1`) supported hain.', el);
+        if (el.static || el.computed || el.key.type !== 'Identifier') throw new ModelError(bi('Only simple instance fields (`x = 1`) are supported.', 'Sirf simple instance fields (`x = 1`) supported hain.'), el);
         fields.push(el);
-      } else throw new ModelError(`Class element ${el.type} model mein supported nahi.`, el);
+      } else throw new ModelError(bi(`Class element ${el.type} is not supported by the model.`, `Class element ${el.type} model mein supported nahi.`), el);
     }
     const fs = ctorNode ? this.fsFor(ctorNode, name) : this.fsFor(node, name);
     const cls = new MFunc(this, { name, node: ctorNode, classNode: node, scope, isArrow: false, isClass: true, fs, fields, thisVal: undefined });
@@ -1120,7 +1245,10 @@ class Sim {
     this.maps.dirty = true;
     this.event(node, 'slack', {
       title: `Slack tracking complete: ${fn.name} → ${used} in-object slots`,
-      text: `\`new ${fn.name}()\` ${SLACK_CONSTRUCTIONS} baar chal chuka → V8 ne **in-object slack tracking** khatam ki: shuru mein ${before} slots reserve the (expected ${sl.expected} + 8 slack), ab instance size ko actually use hue **${used}** slots tak shrink kar diya (poore transition tree ke liye). Ab naye properties out-of-object backing store mein jaayengi.`,
+      text: bi(
+        `\`new ${fn.name}()\` has run ${SLACK_CONSTRUCTIONS} times → V8 finished **in-object slack tracking**: it reserved ${before} slots at first (expected ${sl.expected} + 8 slack) and now shrank the instance size to the **${used}** slots actually used (for the whole transition tree). New properties now go to the out-of-object backing store.`,
+        `\`new ${fn.name}()\` ${SLACK_CONSTRUCTIONS} baar chal chuka → V8 ne **in-object slack tracking** khatam ki: shuru mein ${before} slots reserve the (expected ${sl.expected} + 8 slack), ab instance size ko actually use hue **${used}** slots tak shrink kar diya (poore transition tree ke liye). Ab naye properties out-of-object backing store mein jaayengi.`
+      ),
       kind: 'heap',
       icon: '📏',
       focus: { map: root.id },
@@ -1142,7 +1270,10 @@ class Sim {
       this.once.add(key);
       this.event(node, map.count > 1 ? 'map-reuse' : 'map-new', {
         title: `new ${fn.name}() → initial map M${map.id}`,
-        text: `\`new ${fn.name}(…)\`: object **${fn.name}** ke **initial map** M${map.id} se shuru hota hai — ${map.inobject} in-object slots (${map.slack && !map.slack.done ? `**slack tracking**: parser ne ${map.slack.expected} \`this.x = …\` gine + 8 extra; ${SLACK_CONSTRUCTIONS} constructions ke baad unused slots hata diye jaate hain` : 'slack tracking ho chuki'}). Har \`this.prop = …\` ek transition hai; same constructor → same transitions → **same Map**.`,
+        text: bi(
+          `\`new ${fn.name}(…)\`: the object starts from **${fn.name}**'s **initial map** M${map.id} — ${map.inobject} in-object slots (${map.slack && !map.slack.done ? `**slack tracking**: the parser counted ${map.slack.expected} \`this.x = …\` + 8 extra; after ${SLACK_CONSTRUCTIONS} constructions the unused slots are removed` : 'slack tracking already finished'}). Every \`this.prop = …\` is a transition; same constructor → same transitions → **the same Map**.`,
+          `\`new ${fn.name}(…)\`: object **${fn.name}** ke **initial map** M${map.id} se shuru hota hai — ${map.inobject} in-object slots (${map.slack && !map.slack.done ? `**slack tracking**: parser ne ${map.slack.expected} \`this.x = …\` gine + 8 extra; ${SLACK_CONSTRUCTIONS} constructions ke baad unused slots hata diye jaate hain` : 'slack tracking ho chuki'}). Har \`this.prop = …\` ek transition hai; same constructor → same transitions → **same Map**.`
+        ),
         kind: 'heap',
         icon: '🏗️',
         focus: { map: map.id, obj: obj.id },
@@ -1202,7 +1333,7 @@ class Sim {
     if (p.type === 'Identifier') scope.declare(p.name, 'let', args[i]);
     else if (p.type === 'AssignmentPattern' && p.left.type === 'Identifier') scope.declare(p.left.name, 'let', args[i] === undefined ? this.eval(p.right, scope) : args[i]);
     else if (p.type === 'RestElement' && p.argument.type === 'Identifier') scope.declare(p.argument.name, 'let', this.makeArray(args.slice(i)));
-    else throw new ModelError('Destructuring parameters model mein supported nahi.', p);
+    else throw new ModelError(bi('Destructuring parameters are not supported by the model.', 'Destructuring parameters model mein supported nahi.'), p);
   }
 
   /* ---------------------------------------------------------------- hoisting */
@@ -1220,7 +1351,7 @@ class Sim {
 
   /* ---------------------------------------------------------------- statements */
   tick(node) {
-    if (++this.ops > this.opts.maxOps) throw new ModelError(`Simulation ${this.opts.maxOps.toLocaleString()} operations ke baad roki — infinite loop? (model limit). Loop chhota karo.`, node, 'limit');
+    if (++this.ops > this.opts.maxOps) throw new ModelError(bi(`Simulation stopped after ${this.opts.maxOps.toLocaleString()} operations — infinite loop? (model limit). Make the loop smaller.`, `Simulation ${this.opts.maxOps.toLocaleString()} operations ke baad roki — infinite loop? (model limit). Loop chhota karo.`), node, 'limit');
   }
 
   exec(node, scope) {
@@ -1232,7 +1363,7 @@ class Sim {
         return;
       case 'VariableDeclaration':
         for (const d of node.declarations) {
-          if (d.id.type !== 'Identifier') throw new ModelError('Destructuring model mein supported nahi.', d);
+          if (d.id.type !== 'Identifier') throw new ModelError(bi('Destructuring is not supported by the model.', 'Destructuring model mein supported nahi.'), d);
           const name = d.id.name;
           let v;
           if (d.init) v = isFnNode(d.init) ? this.makeFunction(d.init, scope, name) : d.init.type === 'ClassExpression' ? this.makeClass(d.init, scope) : this.eval(d.init, scope);
@@ -1314,7 +1445,7 @@ class Sim {
         if (node.type === 'ForOfStatement') {
           if (it instanceof MObj && it.elements) items = it.elements.map((x) => (x === HOLE ? undefined : x));
           else if (typeof it === 'string') items = [...it];
-          else this.throwError('TypeError', `${this.src(node.right, 20)} is not iterable (model: sirf arrays/strings)`, node);
+          else this.throwError('TypeError', `${this.src(node.right, 20)} is not iterable (model: only arrays/strings)`, node);
         } else {
           if (!(it instanceof MObj)) items = [];
           else items = [...(it.elements ? it.elements.map((_, i) => String(i)) : []), ...(it.indexed ? [...it.indexed.keys()] : []), ...it.props.keys()];
@@ -1326,10 +1457,10 @@ class Sim {
           const decl = node.left;
           if (decl.type === 'VariableDeclaration') {
             const id = decl.declarations[0].id;
-            if (id.type !== 'Identifier') throw new ModelError('Destructuring model mein supported nahi.', id);
+            if (id.type !== 'Identifier') throw new ModelError(bi('Destructuring is not supported by the model.', 'Destructuring model mein supported nahi.'), id);
             s.declare(id.name, decl.kind, x);
           } else if (decl.type === 'Identifier') this.assignName(decl.name, x, scope, decl);
-          else throw new ModelError('for-of/in target supported nahi.', decl);
+          else throw new ModelError(bi('This for-of/in target is not supported.', 'for-of/in target supported nahi.'), decl);
           const c = this.exec(node.body, s);
           if (c) {
             if (c.t === 'break' && !c.label) break;
@@ -1386,14 +1517,14 @@ class Sim {
         return;
       }
       default:
-        throw new ModelError(`\`${node.type}\` statement model mein supported nahi — Real V8 tab mein chalao.`, node);
+        throw new ModelError(bi(`\`${node.type}\` statements are not supported by the model — run it in the Real V8 tab.`, `\`${node.type}\` statement model mein supported nahi — Real V8 tab mein chalao.`), node);
     }
   }
 
   backEdge(node) {
     const fs = this.frame().fs;
     fs.loopIters++;
-    if (fs.top && !fs.feedback && fs.loopIters >= T.TOPLEVEL_FEEDBACK_ITERS) this.allocateFeedback(fs, `Top-level loop ke ${T.TOPLEVEL_FEEDBACK_ITERS} iterations (loop back-edges bhi budget khaate hain)`);
+    if (fs.top && !fs.feedback && fs.loopIters >= T.TOPLEVEL_FEEDBACK_ITERS) this.allocateFeedback(fs, bi(`${T.TOPLEVEL_FEEDBACK_ITERS} iterations of the top-level loop (loop back-edges use up budget too)`, `Top-level loop ke ${T.TOPLEVEL_FEEDBACK_ITERS} iterations (loop back-edges bhi budget khaate hain)`));
   }
 
   execFor(node, scope) {
@@ -1434,7 +1565,7 @@ class Sim {
       if (!(err instanceof JSThrow) || !node.handler) throw err;
       const s = new Scope(scope);
       if (node.handler.param) {
-        if (node.handler.param.type !== 'Identifier') throw new ModelError('catch destructuring supported nahi.', node.handler.param);
+        if (node.handler.param.type !== 'Identifier') throw new ModelError(bi('Destructuring in catch is not supported.', 'catch destructuring supported nahi.'), node.handler.param);
         s.declare(node.handler.param.name, 'let', err.value);
       }
       result = this.exec(node.handler.body, s);
@@ -1452,8 +1583,8 @@ class Sim {
     this.tick(node);
     switch (node.type) {
       case 'Literal':
-        if (node.regex) throw new ModelError('RegExp literals model mein supported nahi.', node);
-        if (typeof node.value === 'bigint') throw new ModelError('BigInt model mein supported nahi.', node);
+        if (node.regex) throw new ModelError(bi('RegExp literals are not supported by the model.', 'RegExp literals model mein supported nahi.'), node);
+        if (typeof node.value === 'bigint') throw new ModelError(bi('BigInt is not supported by the model.', 'BigInt model mein supported nahi.'), node);
         return node.value;
       case 'Identifier':
         return this.lookup(node, scope);
@@ -1503,7 +1634,7 @@ class Sim {
       case 'AssignmentExpression':
         return this.evalAssign(node, scope);
       case 'MemberExpression': {
-        if (node.optional) throw new ModelError('Optional chaining model mein supported nahi.', node);
+        if (node.optional) throw new ModelError(bi('Optional chaining is not supported by the model.', 'Optional chaining model mein supported nahi.'), node);
         const obj = this.eval(node.object, scope);
         const key = node.computed ? this.toKey(this.eval(node.property, scope)) : node.property.name;
         return this.getProp(obj, key, node, node.computed);
@@ -1519,9 +1650,9 @@ class Sim {
       case 'ParenthesizedExpression':
         return this.eval(node.expression, scope);
       case 'ChainExpression':
-        throw new ModelError('Optional chaining (`?.`) model mein supported nahi.', node);
+        throw new ModelError(bi('Optional chaining (`?.`) is not supported by the model.', 'Optional chaining (`?.`) model mein supported nahi.'), node);
       default:
-        throw new ModelError(`\`${node.type}\` expression model mein supported nahi — Real V8 tab mein chalao.`, node);
+        throw new ModelError(bi(`\`${node.type}\` expressions are not supported by the model — run it in the Real V8 tab.`, `\`${node.type}\` expression model mein supported nahi — Real V8 tab mein chalao.`), node);
     }
   }
 
@@ -1563,7 +1694,7 @@ class Sim {
       const key = target.computed ? this.toKey(this.eval(target.property, scope)) : target.property.name;
       return this.setProp(obj, key, v, target, target.computed);
     }
-    throw new ModelError('Destructuring assignment model mein supported nahi.', target);
+    throw new ModelError(bi('Destructuring assignment is not supported by the model.', 'Destructuring assignment model mein supported nahi.'), target);
   }
 
   evalAssign(node, scope) {
@@ -1625,7 +1756,7 @@ class Sim {
       case 'void':
         return undefined;
     }
-    throw new ModelError(`Unary ${op} supported nahi.`, node);
+    throw new ModelError(bi(`Unary ${op} is not supported.`, `Unary ${op} supported nahi.`), node);
   }
 
   binary(node, op, a, b) {
@@ -1708,7 +1839,7 @@ class Sim {
         r = a instanceof MObj || b instanceof MObj ? a !== b : A != B; // eslint-disable-line eqeqeq
         break;
       default:
-        throw new ModelError(`Operator ${op} supported nahi.`, node);
+        throw new ModelError(bi(`Operator ${op} is not supported.`, `Operator ${op} supported nahi.`), node);
     }
     if (ARITH.has(op) || COMPARE.has(op)) this.recordBin(node, op, a, b, r);
     return r;
@@ -1719,7 +1850,7 @@ class Sim {
     for (const a of args) {
       if (a.type === 'SpreadElement') {
         const v = this.eval(a.argument, scope);
-        if (!(v instanceof MObj) || !v.elements) throw new ModelError('Spread sirf arrays ke saath (model).', a);
+        if (!(v instanceof MObj) || !v.elements) throw new ModelError(bi('The model supports spread only with arrays.', 'Spread sirf arrays ke saath (model).'), a);
         for (const x of v.elements) out.push(x === HOLE ? undefined : x);
       } else out.push(this.eval(a, scope));
     }
@@ -1728,7 +1859,7 @@ class Sim {
 
   evalCall(node, scope) {
     const c = node.callee;
-    if (node.optional) throw new ModelError('Optional call supported nahi.', node);
+    if (node.optional) throw new ModelError(bi('Optional calls are not supported.', 'Optional call supported nahi.'), node);
     if (c.type === 'Identifier' && this.nativeStarts.has(c.start)) return this.callNative(node, c.name.slice(1), scope);
     let fn;
     let thisVal;
@@ -1763,7 +1894,13 @@ class Sim {
         const fs = fsOf(f);
         if (fs) {
           fs.manualNext = true;
-          note(`%OptimizeFunctionOnNextCall(${fs.name})`, `Testing natives: \`${fs.name}\` ki **agli call** pe TurboFan compile force hoga ("manually marking"). Real V8 mein ye \`--allow-natives-syntax\` se hi chalta hai.`);
+          note(
+            `%OptimizeFunctionOnNextCall(${fs.name})`,
+            bi(
+              `Testing natives: the **next call** of \`${fs.name}\` forces a TurboFan compile ("manually marking"). In real V8 this only works with \`--allow-natives-syntax\`.`,
+              `Testing natives: \`${fs.name}\` ki **agli call** pe TurboFan compile force hoga ("manually marking"). Real V8 mein ye \`--allow-natives-syntax\` se hi chalta hai.`
+            )
+          );
         }
         return undefined;
       }
@@ -1792,9 +1929,19 @@ class Sim {
         return isSmi(args[0]);
       case 'DebugPrint': {
         const v = args[0];
-        const text = v instanceof MObj ? `${this.fmt(v, 1)} → map M${v.map.id}${v.dict ? ' (dictionary)' : ''}${v.elements ? ` · ${v.map.elementsKind}` : ''}` : `${this.fmt(v, 1)} → ${valueRepr(v)}`;
-        this.console.push({ kind: 'info', text: `[model %DebugPrint] ${text}`, line: node.loc.start.line });
-        note('%DebugPrint (model version)', `Model ka short DebugPrint: ${text}\nReal V8 ka poora DebugPrint (map address, descriptors, back pointer…) **Real tab → Shapes** mein dekho.`, 'heap');
+        const describe = () => (v instanceof MObj ? `${this.fmt(v, 1)} → map M${v.map.id}${v.dict ? ' (dictionary)' : ''}${v.elements ? ` · ${v.map.elementsKind}` : ''}` : `${this.fmt(v, 1)} → ${valueRepr(v)}`);
+        // console text may be bi(en, hi) (valueRepr is bilingual); the UI resolves it
+        this.console.push({ kind: 'info', text: both(() => `[model %DebugPrint] ${describe()}`), line: node.loc.start.line });
+        note(
+          '%DebugPrint (model version)',
+          both(() =>
+            L(
+              `The model's short DebugPrint: ${describe()}\nSee the full real V8 DebugPrint (map address, descriptors, back pointer…) in **Real tab → Shapes**.`,
+              `Model ka short DebugPrint: ${describe()}\nReal V8 ka poora DebugPrint (map address, descriptors, back pointer…) **Real tab → Shapes** mein dekho.`
+            )
+          ),
+          'heap'
+        );
         return v;
       }
       case 'HasSmiElements':
@@ -1806,7 +1953,14 @@ class Sim {
         return name === 'HasSmiElements' ? k.includes('SMI') : name === 'HasDoubleElements' ? k.includes('DOUBLE') : name === 'HasHoleyElements' ? k.startsWith('HOLEY') : !k.includes('SMI') && !k.includes('DOUBLE');
       }
       default:
-        note(`%${name} — model mein emulate nahi hota`, `Natives call \`%${name}\` ko model ignore karta hai (undefined return). Real tab mein ye asli V8 pe chalega.`, 'warn');
+        note(
+          bi(`%${name} — not emulated by the model`, `%${name} — model mein emulate nahi hota`),
+          bi(
+            `The model ignores the natives call \`%${name}\` (returns undefined). In the Real tab it runs on real V8.`,
+            `Natives call \`%${name}\` ko model ignore karta hai (undefined return). Real tab mein ye asli V8 pe chalega.`
+          ),
+          'warn'
+        );
         return undefined;
     }
   }
@@ -1833,7 +1987,7 @@ class Sim {
     return String(v);
   }
   toKey(v) {
-    if (typeof v === 'symbol') throw new ModelError('Symbols model mein supported nahi.', null);
+    if (typeof v === 'symbol') throw new ModelError(bi('Symbols are not supported by the model.', 'Symbols model mein supported nahi.'), null);
     return this.toStr(v);
   }
   src(node, max = 40) {
@@ -1995,7 +2149,7 @@ class Sim {
             const key = `newarr:${node.start}`;
             if (!sim.once.has(key) && n > 0) {
               sim.once.add(key);
-              sim.event(node, 'elements', { title: `new Array(${n}) → HOLEY_SMI_ELEMENTS`, text: `\`new Array(${n})\` ${n} **holes** ke saath banta hai → kind **HOLEY_SMI_ELEMENTS** shuru se hi. Baad mein sab slots bhar bhi do, tab bhi HOLEY hi rahega (one-way). Tip: \`[]\` + \`push\` se PACKED rehta hai.`, kind: 'warn', icon: '📦', focus: { map: a.map.id, obj: a.id } });
+              sim.event(node, 'elements', { title: `new Array(${n}) → HOLEY_SMI_ELEMENTS`, text: bi(`\`new Array(${n})\` is created with ${n} **holes** → kind **HOLEY_SMI_ELEMENTS** from the start. Even if you fill every slot later it stays HOLEY (one-way). Tip: \`[]\` + \`push\` stays PACKED.`, `\`new Array(${n})\` ${n} **holes** ke saath banta hai → kind **HOLEY_SMI_ELEMENTS** shuru se hi. Baad mein sab slots bhar bhi do, tab bhi HOLEY hi rahega (one-way). Tip: \`[]\` + \`push\` se PACKED rehta hai.`), kind: 'warn', icon: '📦', focus: { map: a.map.id, obj: a.id } });
             }
             return a;
           }
@@ -2070,20 +2224,21 @@ function kindName(rank, holey) {
   const base = ['SMI_ELEMENTS', 'DOUBLE_ELEMENTS', 'ELEMENTS'][rank];
   return `${holey ? 'HOLEY' : 'PACKED'}_${base}`;
 }
+/** Short explanation of an elements kind in the current language (call at render time or inside both()). */
 export function kindExplain(k) {
   const m = {
-    PACKED_SMI_ELEMENTS: 'Sab small integers (Smi), koi hole nahi — **sabse fast** kind.',
-    HOLEY_SMI_ELEMENTS: 'Smis + **holes**: har read pe hole-check + prototype chain lookup ka risk.',
-    PACKED_DOUBLE_ELEMENTS: 'Unboxed **doubles** ka array (8-byte floats, alag HeapNumber objects nahi).',
-    HOLEY_DOUBLE_ELEMENTS: 'Doubles + holes (hole ek special NaN bit-pattern se mark hota hai).',
-    PACKED_ELEMENTS: 'Generic: koi bhi JS value (tagged pointers) — sabse general, kam specialized.',
-    HOLEY_ELEMENTS: 'Generic + holes — sabse slow fast-elements kind.',
+    PACKED_SMI_ELEMENTS: L('Only small integers (Smi), no holes — the **fastest** kind.', 'Sab small integers (Smi), koi hole nahi — **sabse fast** kind.'),
+    HOLEY_SMI_ELEMENTS: L('Smis + **holes**: every read risks a hole check + a prototype chain lookup.', 'Smis + **holes**: har read pe hole-check + prototype chain lookup ka risk.'),
+    PACKED_DOUBLE_ELEMENTS: L('An array of unboxed **doubles** (8-byte floats, no separate HeapNumber objects).', 'Unboxed **doubles** ka array (8-byte floats, alag HeapNumber objects nahi).'),
+    HOLEY_DOUBLE_ELEMENTS: L('Doubles + holes (a hole is marked with a special NaN bit pattern).', 'Doubles + holes (hole ek special NaN bit-pattern se mark hota hai).'),
+    PACKED_ELEMENTS: L('Generic: any JS value (tagged pointers) — the most general, least specialized kind.', 'Generic: koi bhi JS value (tagged pointers) — sabse general, kam specialized.'),
+    HOLEY_ELEMENTS: L('Generic + holes — the slowest fast-elements kind.', 'Generic + holes — sabse slow fast-elements kind.'),
   };
   return m[k] || '';
 }
 function valueRepr(v) {
-  if (isSmi(v)) return 'Smi (tagged small integer, heap allocation nahi)';
-  if (typeof v === 'number') return Object.is(v, -0) ? 'HeapNumber (-0 Smi nahi ho sakta)' : 'HeapNumber (boxed double)';
+  if (isSmi(v)) return L('Smi (tagged small integer, no heap allocation)', 'Smi (tagged small integer, heap allocation nahi)');
+  if (typeof v === 'number') return Object.is(v, -0) ? L('HeapNumber (-0 cannot be a Smi)', 'HeapNumber (-0 Smi nahi ho sakta)') : 'HeapNumber (boxed double)';
   if (typeof v === 'string') return 'String (heap object)';
   if (typeof v === 'boolean' || v === null || v === undefined) return 'Oddball (true/false/null/undefined — read-only singletons)';
   if (v instanceof MFunc) return 'JSFunction (closure)';
@@ -2105,16 +2260,24 @@ function chainText(map, maps) {
   return `${m ? m.rootLabel : '?'} → ${parts.join(' → ')} = **M${map.id}**`;
 }
 
+// The text helpers below use L(): call them inside both() (or at render time).
 function describeAssumption(s, sim) {
   if (s.kind === 'binop' || s.kind === 'compare') {
     const h = hintName(s.hint);
-    const what = { None: 'koi feedback nahi → is path pe soft deopt', SignedSmall: 'Smi (int32) fast path + overflow check', Number: 'float64 math', NumberOrOddball: 'float64 (undefined/null/bool → number conversion)', String: 'string concat/compare fast path', Any: 'generic (slow) stub — koi deopt nahi' }[h];
+    const what = {
+      None: L('no feedback → soft deopt on this path', 'koi feedback nahi → is path pe soft deopt'),
+      SignedSmall: 'Smi (int32) fast path + overflow check',
+      Number: 'float64 math',
+      NumberOrOddball: 'float64 (undefined/null/bool → number conversion)',
+      String: 'string concat/compare fast path',
+      Any: L('generic (slow) stub — no deopt', 'generic (slow) stub — koi deopt nahi'),
+    }[h];
     return `\`${s.label}\` → **${h}**: ${what}`;
   }
-  if (s.kind === 'call') return `\`${s.label}\` → call target ${s.targets?.length ? s.targets.join(', ') : '(kabhi chala nahi)'}`;
+  if (s.kind === 'call') return `\`${s.label}\` → call target ${s.targets?.length ? s.targets.join(', ') : L('(never ran)', '(kabhi chala nahi)')}`;
   const st = icState(s);
-  if (st === 'uninitialized') return `\`${s.label}\` → **uninitialized** (kabhi chala nahi) → agar chala toh soft deopt`;
-  if (st === 'megamorphic') return `\`${s.label}\` → **megamorphic** → generic lookup (stub cache), deopt nahi`;
+  if (st === 'uninitialized') return L(`\`${s.label}\` → **uninitialized** (never ran) → soft deopt if it ever runs`, `\`${s.label}\` → **uninitialized** (kabhi chala nahi) → agar chala toh soft deopt`);
+  if (st === 'megamorphic') return L(`\`${s.label}\` → **megamorphic** → generic lookup (stub cache), no deopt`, `\`${s.label}\` → **megamorphic** → generic lookup (stub cache), deopt nahi`);
   const ms = s.maps.map((id) => `M${id}`).join(', ');
   const m0 = sim.maps.get(s.maps[0]);
   const prop = s.kind === 'load' || s.kind === 'store' ? s.label.split('.').pop() : null;
@@ -2146,15 +2309,16 @@ function binDeoptReason(as, op, a, b, r, kind) {
 }
 
 function deoptWhy(reason, site, sim) {
-  if (reason === 'wrong map') return `Optimized code ne sirf in shapes ke liye map-check lagaya tha: [${site.maps.map((id) => `M${id}`).join(', ')}] — naya object kisi aur Map ka nikla.`;
-  if (reason === 'not a Smi') return 'Feedback **SignedSmall** tha, isliye TurboFan ne int32 add/compare banaya; ab operand Smi nahi hai (double/string aaya).';
-  if (reason === 'overflow') return 'Smi + Smi ka result Smi range se bahar gaya (int32 overflow check fail).';
-  if (reason === 'not a Number or Oddball') return 'Feedback **Number** tha (float64 math), ab ek non-number (e.g. string/object) aaya.';
-  if (reason === 'not a String') return 'Feedback **String** tha, ab non-string aaya.';
-  if (/Insufficient type feedback/.test(reason)) return 'Ye code path optimization ke waqt **kabhi chala hi nahi tha** (koi feedback nahi), isliye compiler ne yahan sirf ek deopt point rakha tha.';
-  if (reason === 'wrong call target') return 'Call site monomorphic tha (ek hi function), ab koi aur function call hua.';
-  if (reason === 'out of bounds') return 'Optimized code ne maan liya tha ki index hamesha array ke andar hoga; ab `length` se bahar read hua.';
-  if (reason === 'lost precision' || reason === 'division by zero' || reason === 'minus zero') return 'Smi division ka result integer nahi raha / -0 / divide-by-zero.';
+  const maps = site.maps.map((id) => `M${id}`).join(', ');
+  if (reason === 'wrong map') return L(`The optimized code only had map checks for these shapes: [${maps}] — the new object has a different Map.`, `Optimized code ne sirf in shapes ke liye map-check lagaya tha: [${maps}] — naya object kisi aur Map ka nikla.`);
+  if (reason === 'not a Smi') return L('The feedback was **SignedSmall**, so TurboFan generated an int32 add/compare; now an operand is not a Smi (a double/string arrived).', 'Feedback **SignedSmall** tha, isliye TurboFan ne int32 add/compare banaya; ab operand Smi nahi hai (double/string aaya).');
+  if (reason === 'overflow') return L('The result of Smi + Smi left the Smi range (the int32 overflow check failed).', 'Smi + Smi ka result Smi range se bahar gaya (int32 overflow check fail).');
+  if (reason === 'not a Number or Oddball') return L('The feedback was **Number** (float64 math); now a non-number (e.g. a string/object) arrived.', 'Feedback **Number** tha (float64 math), ab ek non-number (e.g. string/object) aaya.');
+  if (reason === 'not a String') return L('The feedback was **String**; now a non-string arrived.', 'Feedback **String** tha, ab non-string aaya.');
+  if (/Insufficient type feedback/.test(reason)) return L('This code path **never ran** before optimization (no feedback), so the compiler only put a deopt point here.', 'Ye code path optimization ke waqt **kabhi chala hi nahi tha** (koi feedback nahi), isliye compiler ne yahan sirf ek deopt point rakha tha.');
+  if (reason === 'wrong call target') return L('The call site was monomorphic (a single function); now a different function was called.', 'Call site monomorphic tha (ek hi function), ab koi aur function call hua.');
+  if (reason === 'out of bounds') return L('The optimized code assumed the index is always inside the array; now a read went past `length`.', 'Optimized code ne maan liya tha ki index hamesha array ke andar hoga; ab `length` se bahar read hua.');
+  if (reason === 'lost precision' || reason === 'division by zero' || reason === 'minus zero') return L('The Smi division result is no longer an integer / is -0 / divides by zero.', 'Smi division ka result integer nahi raha / -0 / divide-by-zero.');
   return '';
 }
 
@@ -2163,24 +2327,39 @@ function icText(s, before, after, map, sim) {
   const ms = s.maps.map((id) => `M${id}`).join(', ');
   const mLabel = map.hidden ? map.label : `M${map.id}`;
   if (after === 'monomorphic')
-    return `\`${s.label}\` (${kindWord}, \`${s.fsName}\` line ${s.line}) ne pehla shape dekha: **${mLabel}** → **monomorphic** IC. Ab ye site sirf ek map-check + fixed-offset load se chal sakti hai — **sabse fast**. Optimizing compiler isi feedback pe bharosa karega.`;
+    return L(
+      `\`${s.label}\` (${kindWord}, \`${s.fsName}\` line ${s.line}) saw its first shape: **${mLabel}** → **monomorphic** IC. This site can now run with a single map check + a fixed-offset load — **the fastest**. The optimizing compiler will rely on this feedback.`,
+      `\`${s.label}\` (${kindWord}, \`${s.fsName}\` line ${s.line}) ne pehla shape dekha: **${mLabel}** → **monomorphic** IC. Ab ye site sirf ek map-check + fixed-offset load se chal sakti hai — **sabse fast**. Optimizing compiler isi feedback pe bharosa karega.`
+    );
   if (after === 'polymorphic')
-    return `Naya shape **${mLabel}** aaya → IC ab **polymorphic** (${s.maps.length} maps: ${ms}). Har access pe maps ki chhoti list check hoti hai (max ${T.POLY_MAX}). Thoda slow, par abhi bhi optimize ho sakta hai.`;
+    return L(
+      `A new shape **${mLabel}** arrived → the IC is now **polymorphic** (${s.maps.length} maps: ${ms}). Every access checks a short list of maps (max ${T.POLY_MAX}). A bit slower, but still optimizable.`,
+      `Naya shape **${mLabel}** aaya → IC ab **polymorphic** (${s.maps.length} maps: ${ms}). Har access pe maps ki chhoti list check hoti hai (max ${T.POLY_MAX}). Thoda slow, par abhi bhi optimize ho sakta hai.`
+    );
   if (after === 'megamorphic')
-    return `${T.POLY_MAX} se zyada shapes → **megamorphic**! V8 ab per-site maps track nahi karta; global **megamorphic stub cache** (hash lookup) use hota hai — slow, aur TurboFan yahan specialization nahi kar sakta (par deopt bhi nahi hota). Fix: objects ko ek consistent shape do.`;
+    return L(
+      `More than ${T.POLY_MAX} shapes → **megamorphic**! V8 no longer tracks maps per site; it uses the global **megamorphic stub cache** (hash lookup) — slow, and TurboFan cannot specialize here (but it does not deopt either). Fix: give your objects one consistent shape.`,
+      `${T.POLY_MAX} se zyada shapes → **megamorphic**! V8 ab per-site maps track nahi karta; global **megamorphic stub cache** (hash lookup) use hota hai — slow, aur TurboFan yahan specialization nahi kar sakta (par deopt bhi nahi hota). Fix: objects ko ek consistent shape do.`
+    );
   return `${before} → ${after}`;
 }
 
 function binText(s, before, after, a, b, op) {
   const types = `${valueRepr(a).split(' ')[0]} ${op} ${valueRepr(b).split(' ')[0]}`;
   const m = {
-    SignedSmall: 'dono operands **Smi** (small integers) → TurboFan isko seedha **int32 machine add** (+ overflow check) bana sakta hai.',
-    Number: 'ab **doubles** bhi aaye (ya Smi overflow) → float64 math chahiye; SignedSmall pe optimized code ab "not a Smi" pe deopt hoga.',
-    NumberOrOddball: '`undefined`/`null`/boolean bhi aaye → number conversion ke saath float64.',
-    String: 'dono **strings** → string concatenation fast path.',
-    Any: 'mixed types (e.g. string + number) → **Any**: generic slow path, specialization nahi.',
+    SignedSmall: L(
+      'both operands are **Smis** (small integers) → TurboFan can turn this into a plain **int32 machine instruction** (+ an overflow check for arithmetic).',
+      'dono operands **Smi** (small integers) → TurboFan isko seedha **int32 machine instruction** (+ arithmetic pe overflow check) bana sakta hai.'
+    ),
+    Number: L('now **doubles** arrived too (or a Smi overflow) → float64 math is needed; code optimized for SignedSmall will now deopt with "not a Smi".', 'ab **doubles** bhi aaye (ya Smi overflow) → float64 math chahiye; SignedSmall pe optimized code ab "not a Smi" pe deopt hoga.'),
+    NumberOrOddball: L('`undefined`/`null`/booleans arrived too → float64 with number conversion.', '`undefined`/`null`/boolean bhi aaye → number conversion ke saath float64.'),
+    String: L('both are **strings** → string concatenation fast path.', 'dono **strings** → string concatenation fast path.'),
+    Any: L('mixed types (e.g. string + number) → **Any**: generic slow path, no specialization.', 'mixed types (e.g. string + number) → **Any**: generic slow path, specialization nahi.'),
   };
-  return `\`${s.label}\` (\`${s.fsName}\` line ${s.line}) ka **BinaryOperation/Compare feedback** ${before} → **${after}** (${types}): ${m[after] || ''}\nFeedback lattice sirf **upar** jaata hai (None → SignedSmall → Number → … → Any), kabhi wapas nahi.`;
+  return L(
+    `\`${s.label}\` (\`${s.fsName}\` line ${s.line}): **BinaryOperation/Compare feedback** ${before} → **${after}** (${types}): ${m[after] || ''}\nThe feedback lattice only goes **up** (None → SignedSmall → Number → … → Any), never back.`,
+    `\`${s.label}\` (\`${s.fsName}\` line ${s.line}) ka **BinaryOperation/Compare feedback** ${before} → **${after}** (${types}): ${m[after] || ''}\nFeedback lattice sirf **upar** jaata hai (None → SignedSmall → Number → … → Any), kabhi wapas nahi.`
+  );
 }
 
 function inferName(node) {

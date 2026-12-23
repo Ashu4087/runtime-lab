@@ -112,3 +112,25 @@ test('route: custom code is traced with the requested pool size', async () => {
   assert.ok(out.events.some((e) => e.e === 'init' && e.type === 'PBKDF2REQUEST' && e.u === 1 && e.l === 1));
   assert.ok(out.events.some((e) => e.e === 'start' && e.pool === '2'));
 });
+
+test('i18n: thread-pool + event-loop presets are bilingual; code differs only in comments (same line count)', async () => {
+  const { isBi } = await import('../../public/shared/i18n.js');
+  const el = await import('../../public/modules/node/event-loop.js');
+  const tp = await import('../../public/modules/node/threadpool.js');
+  const all = [...el.PRESETS, ...tp.PRESETS, ...tp.CUSTOM_PRESETS];
+  const hinglish = /\b(hai|hain|karo|nahi|mein|ke|ki|ka|se|aur|bhi|toh|wala|jab|sirf)\b/i;
+  for (const p of all) {
+    if (isBi(p.code)) {
+      const en = p.code.en.split('\n');
+      const hi = p.code.hi.split('\n');
+      assert.equal(en.length, hi.length, `${p.id}: same line count`);
+      en.forEach((line, i) => {
+        if (line !== hi[i]) assert.ok(line.includes('//') && hi[i].includes('//'), `${p.id} line ${i + 1}: only comments may differ`);
+      });
+      assert.doesNotMatch(p.code.en, hinglish, `${p.id}: English code has no Hinglish comments`);
+    } else if (p.code) assert.doesNotMatch(p.code, hinglish, `${p.id}: shared code is language-neutral`);
+    if (p.note && isBi(p.note)) assert.ok(p.note.en && p.note.hi && p.note.en !== p.note.hi, `${p.id}: note has both languages`);
+    if (typeof p.note === 'string') assert.doesNotMatch(p.note, hinglish, `${p.id}: plain note must be language-neutral`);
+  }
+  for (const [k, info] of Object.entries(tp.KIND_INFO)) assert.ok(isBi(info.note), `${k}: note is bilingual`);
+});

@@ -11,6 +11,8 @@
 //   parseDebugPrint(lines)       → { kind, mapAddress, elementsKind, fastProperties, properties[], map{…} }
 //   decodeOptStatus(n)           → [{ bit, name, info }]
 
+import { bi } from '../../public/shared/i18n.js';
+
 /** Every line our runner prelude writes starts with this (U+0001 never appears in V8 output). */
 export const MARK = '\u0001LAB:';
 
@@ -580,38 +582,39 @@ function shortValue(v) {
 /* ------------------------------------------------------------------ %GetOptimizationStatus */
 
 /**
- * Bit layout of V8's OptimizationStatus enum (src/runtime/runtime-test.cc).
+ * Bit layout of V8's OptimizationStatus enum (src/runtime/runtime-test.cc). `info` is bi(en, hi) — it travels to the
+ * browser as a plain { en, hi } object and is resolved there for the current language (so cached results can switch).
  * Verified on this machine: V8 10.2 (Node 18), 12.4 (Node 22) and 13.6 (Node 24) all report
  * 129 = IsFunction|Interpreted, 81 = IsFunction|Optimized|TurboFanned, 49 = …|Maglevved, 32769 = …|Baseline.
  */
 export const OPT_STATUS_BITS = [
-  [0, 'IsFunction', 'Ye ek function hai'],
-  [1, 'NeverOptimize', 'Optimization band hai (e.g. %NeverOptimizeFunction)'],
-  [2, 'AlwaysOptimize', '--always-turbofan jaisa flag laga hai'],
-  [3, 'MaybeDeopted', 'Optimized code pehle deopt ho chuka ho sakta hai'],
-  [4, 'Optimized', 'Optimized machine code (Maglev ya TurboFan) active hai'],
-  [5, 'Maglevved', 'Maglev (mid-tier optimizing compiler) ka code chal raha hai'],
-  [6, 'TurboFanned', 'TurboFan (top-tier optimizing compiler) ka code chal raha hai'],
-  [7, 'Interpreted', 'Ignition interpreter bytecode chala raha hai'],
-  [8, 'MarkedForOptimization', 'Optimization ke liye mark hua (agli call pe compile)'],
-  [9, 'MarkedForConcurrentOptimization', 'Background thread pe compile ke liye mark hua'],
-  [10, 'OptimizingConcurrently', 'Abhi background thread pe compile ho raha hai'],
-  [11, 'IsExecuting', 'Function abhi stack pe chal raha hai'],
-  [12, 'TopmostFrameIsTurboFanned', 'Sabse upar wala frame TurboFan code hai'],
+  [0, 'IsFunction', bi('This is a function', 'Ye ek function hai')],
+  [1, 'NeverOptimize', bi('Optimization is disabled (e.g. %NeverOptimizeFunction)', 'Optimization band hai (e.g. %NeverOptimizeFunction)')],
+  [2, 'AlwaysOptimize', bi('A flag like --always-turbofan is set', '--always-turbofan jaisa flag laga hai')],
+  [3, 'MaybeDeopted', bi('Optimized code may have been deoptimized before', 'Optimized code pehle deopt ho chuka ho sakta hai')],
+  [4, 'Optimized', bi('Optimized machine code (Maglev or TurboFan) is active', 'Optimized machine code (Maglev ya TurboFan) active hai')],
+  [5, 'Maglevved', bi('Maglev (mid-tier optimizing compiler) code is running', 'Maglev (mid-tier optimizing compiler) ka code chal raha hai')],
+  [6, 'TurboFanned', bi('TurboFan (top-tier optimizing compiler) code is running', 'TurboFan (top-tier optimizing compiler) ka code chal raha hai')],
+  [7, 'Interpreted', bi('The Ignition interpreter is running bytecode', 'Ignition interpreter bytecode chala raha hai')],
+  [8, 'MarkedForOptimization', bi('Marked for optimization (compiles on the next call)', 'Optimization ke liye mark hua (agli call pe compile)')],
+  [9, 'MarkedForConcurrentOptimization', bi('Marked for compilation on a background thread', 'Background thread pe compile ke liye mark hua')],
+  [10, 'OptimizingConcurrently', bi('Currently compiling on a background thread', 'Abhi background thread pe compile ho raha hai')],
+  [11, 'IsExecuting', bi('The function is currently running on the stack', 'Function abhi stack pe chal raha hai')],
+  [12, 'TopmostFrameIsTurboFanned', bi('The topmost frame is TurboFan code', 'Sabse upar wala frame TurboFan code hai')],
   [13, 'LiteMode', 'V8 lite mode (no optimizations)'],
-  [14, 'MarkedForDeoptimization', 'Code deopt ke liye mark ho chuka hai (lazy deopt)'],
-  [15, 'Baseline', 'Sparkplug (baseline compiler) ka code chal raha hai'],
-  [16, 'TopmostFrameIsInterpreted', 'Sabse upar wala frame interpreter mein hai'],
-  [17, 'TopmostFrameIsBaseline', 'Sabse upar wala frame Sparkplug code hai'],
-  [18, 'IsLazy', 'Abhi compile hi nahi hua (lazy) — kabhi call nahi hua'],
-  [19, 'TopmostFrameIsMaglev', 'Sabse upar wala frame Maglev code hai'],
-  [20, 'OptimizeOnNextCallOptimizesToMaglev', '%OptimizeFunctionOnNextCall Maglev tak hi le jayega'],
+  [14, 'MarkedForDeoptimization', bi('The code is marked for deoptimization (lazy deopt)', 'Code deopt ke liye mark ho chuka hai (lazy deopt)')],
+  [15, 'Baseline', bi('Sparkplug (baseline compiler) code is running', 'Sparkplug (baseline compiler) ka code chal raha hai')],
+  [16, 'TopmostFrameIsInterpreted', bi('The topmost frame is in the interpreter', 'Sabse upar wala frame interpreter mein hai')],
+  [17, 'TopmostFrameIsBaseline', bi('The topmost frame is Sparkplug code', 'Sabse upar wala frame Sparkplug code hai')],
+  [18, 'IsLazy', bi('Not compiled yet (lazy) — never called', 'Abhi compile hi nahi hua (lazy) — kabhi call nahi hua')],
+  [19, 'TopmostFrameIsMaglev', bi('The topmost frame is Maglev code', 'Sabse upar wala frame Maglev code hai')],
+  [20, 'OptimizeOnNextCallOptimizesToMaglev', bi('%OptimizeFunctionOnNextCall only goes up to Maglev', '%OptimizeFunctionOnNextCall Maglev tak hi le jayega')],
   [21, 'OptimizeMaglevOptimizesToTurbofan', ''],
-  [22, 'MarkedForMaglevOptimization', 'Maglev optimization ke liye mark hua'],
-  [23, 'MarkedForConcurrentMaglevOptimization', 'Background Maglev compile ke liye mark hua'],
+  [22, 'MarkedForMaglevOptimization', bi('Marked for Maglev optimization', 'Maglev optimization ke liye mark hua')],
+  [23, 'MarkedForConcurrentMaglevOptimization', bi('Marked for a background Maglev compile', 'Background Maglev compile ke liye mark hua')],
 ];
 
-/** @returns {{bits:Array<{bit:number,name:string,info:string}>, tier:string, unknownBits:number}} */
+/** @returns {{bits:Array<{bit:number,name:string,info:{en:string,hi:string}|string}>, tier:string, unknownBits:number}} */
 export function decodeOptStatus(n) {
   const v = Number(n) >>> 0;
   const bits = OPT_STATUS_BITS.filter(([b]) => v & (1 << b)).map(([bit, name, info]) => ({ bit, name, info }));
@@ -623,7 +626,7 @@ export function decodeOptStatus(n) {
   else if (has('Maglevved')) tier = 'Maglev';
   else if (has('Baseline')) tier = 'Sparkplug';
   else if (has('Interpreted')) tier = 'Ignition';
-  else if (has('IsFunction')) tier = 'no active tier bit (e.g. deopt ke turant baad)';
+  else if (has('IsFunction')) tier = 'no active tier bit (e.g. right after a deopt)';
   return { value: v, bits, tier, unknownBits: (v & ~known) >>> 0 };
 }
 

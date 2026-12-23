@@ -160,7 +160,10 @@ function createServer(port) {
 
     // ---- API
     if (!originAllowed(req, port) || req.headers['x-lab-token'] !== TOKEN) {
-      sendJson(res, 403, { error: 'Forbidden: missing or wrong lab token. Reload the page.' });
+      const hi = req.headers['x-lab-lang'] === 'hi';
+      sendJson(res, 403, {
+        error: hi ? 'Forbidden: lab token galat hai ya missing hai. Page reload karo.' : 'Forbidden: missing or wrong lab token. Reload the page.',
+      });
       return;
     }
     const handler = routes.get(`${req.method} ${url.pathname}`);
@@ -174,12 +177,17 @@ function createServer(port) {
         const raw = await readBody(req);
         body = raw ? JSON.parse(raw) : {};
       }
+      // UI language sent by shared/ui.js api(): 'en' (default) or 'hi' (Hinglish).
+      const lang = req.headers['x-lab-lang'] === 'hi' ? 'hi' : 'en';
       const ctx = {
         req,
         res,
         body,
         query: url.searchParams,
         root: ROOT,
+        lang,
+        /** Pick a message for the caller's language: ctx.L('English', 'Hinglish'). */
+        L: (en, hi) => (lang === 'hi' && hi != null ? hi : en),
         json: (obj, status = 200) => sendJson(res, status, obj),
         error: (status, message) => sendJson(res, status, { error: message }),
       };

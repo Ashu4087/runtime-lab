@@ -12,6 +12,7 @@
 // - `export default function App` / `export default App` / `export const …` are supported.
 import { Parser } from '../../../vendor/acorn.mjs';
 import jsx from '../../../vendor/acorn-jsx.mjs';
+import { bi } from './text.js';
 
 const JSXParser = Parser.extend(jsx());
 
@@ -127,7 +128,7 @@ export function transformJSX(src) {
             }
           }
         } else if (!/\.(css|scss|less|svg|png)$/.test(mod)) {
-          warnings.push({ line: node.loc.start.line, message: `import from '${mod}' ignore kiya — lab mein sirf 'react' / 'react-dom' available hai.` });
+          warnings.push({ line: node.loc.start.line, message: bi(`import from '${mod}' ignored — only 'react' / 'react-dom' are available in the lab.`, `import from '${mod}' ignore kiya — lab mein sirf 'react' / 'react-dom' available hai.`) });
         }
         rep(node.start, node.end, () => decls.join(' ') + '\n'.repeat(lines));
         return; // don't descend

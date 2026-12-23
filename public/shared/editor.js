@@ -9,7 +9,7 @@
 //   ed.onBreakpointsChange = fn
 //
 // Keys: Tab = indent, Shift+Tab = outdent, Enter keeps indentation, Ctrl/Cmd+Enter = onRun.
-import { h } from './ui.js';
+import { h, L } from './ui.js';
 import { highlight } from './highlight.js';
 
 export class CodeEditor {
@@ -42,7 +42,7 @@ export class CodeEditor {
     this.foot = h(
       'div',
       { class: 'cm-foot' },
-      h('span', null, 'Gutter pe click = breakpoint'),
+      h('span', null, L('Click the gutter = breakpoint', 'Gutter pe click = breakpoint')),
       h('span', { class: 'grow' }),
       h('span', null, h('kbd', null, 'Ctrl'), '+', h('kbd', null, 'Enter'), ' = Run')
     );

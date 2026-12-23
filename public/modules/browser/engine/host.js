@@ -10,6 +10,7 @@ import { Dom, DomNode, parseHTML, parseStyle, matches } from './dom.js';
 import { Snapshotter, ser } from './snapshot.js';
 import { preview, formatConsoleArgs } from './format.js';
 import { envVersion } from './interpreter.js';
+import { B, L, T, bi } from './lang.js';
 
 export const FRAME_MS = 1000 / 60;
 const STEP_COST = 0.01; // virtual ms per executed JS step (simplified)
@@ -68,12 +69,22 @@ export class BrowserHost {
   // ================================================================== recording
   record(kind, node, info = {}) {
     if (this.steps.length >= this.maxSteps) {
-      throw new Abort('steps', `Trace ${this.maxSteps} steps se lamba ho gaya — kahin infinite loop / bahut bada loop toh nahi? (Long CPU kaam simulate karna ho toh \`heavyWork(ms)\` use karo.)`);
+      throw new Abort(
+        'steps',
+        bi(
+          `The trace grew longer than ${this.maxSteps} steps — an infinite loop or a very large loop? (To simulate long CPU work, use \`heavyWork(ms)\`.)`,
+          `Trace ${this.maxSteps} steps se lamba ho gaya — kahin infinite loop / bahut bada loop toh nahi? (Long CPU kaam simulate karna ho toh \`heavyWork(ms)\` use karo.)`
+        )
+      );
     }
     const I = this.I;
     if (COST_KINDS.has(kind)) this.time += STEP_COST;
     let text = info.text || '';
-    if (kind !== 'stmt' && I.notes.length) text += (text ? '\n' : '') + I.importantNotes().map((n) => `• **${n.title}** — ${n.text}`).join('\n');
+    if (kind !== 'stmt' && I.notes.length) {
+      const notes = I.importantNotes();
+      const base = text;
+      text = B(() => (T(base) ? T(base) + '\n' : '') + notes.map((n) => `• **${T(n.title)}** — ${T(n.text)}`).join('\n'));
+    }
     const loc = node?.loc;
     const step = {
       i: this.steps.length,
@@ -215,7 +226,7 @@ export class BrowserHost {
     const entry = Object.freeze({ kind: level === 'debug' ? 'log' : level, text, tag: line ? `L${line}` : '', line, time: this.time, step: this.steps.length, plain: args.every((a) => !isObject(a)) });
     this.console.push(entry);
     const short = text.length > 80 ? text.slice(0, 79) + '…' : text;
-    this.I.note(`console.${level} → "${short}"`, `Console mein print hua: \`${short}\`.`, level === 'error' ? 'err' : level === 'warn' ? 'warn' : 'stack', { primary: false });
+    this.I.note(`console.${level} → "${short}"`, bi(`Printed to the console: \`${short}\`.`, `Console mein print hua: \`${short}\`.`), level === 'error' ? 'err' : level === 'warn' ? 'warn' : 'stack', { primary: false });
   }
   sys(text, kind = 'sys') {
     this.console.push(Object.freeze({ kind, text, tag: '', line: null, time: this.time, step: this.steps.length }));
@@ -256,8 +267,12 @@ export class BrowserHost {
       const name = type === 'interval' ? 'setInterval' : 'setTimeout';
       I.note(
         `${name}(${t.cbLabel}, ${fmt(d)}) → Web API (timer #${id})`,
-        `\`${name}\` JS engine ka part nahi hai — ye **browser ka Timer Web API** hai. Browser ne timer #${id} start kiya (${fmt(d)}ms${clamped ? `, **4ms clamp** kyunki nesting level > 5` : ''}). Callback abhi **nahi** chalega: timer khatam hone pe ye **task queue** mein jayega, aur tab chalega jab call stack khaali ho aur event loop use uthaye.` +
-          (d === 0 ? ' (0ms ka matlab "turant" nahi — "jitna jaldi ho sake, lekin ek naye task mein".)' : ''),
+        B(() =>
+          L(
+            `\`${name}\` is not part of the JS engine — it is the **browser's Timer Web API**. The browser started timer #${id} (${fmt(d)}ms${clamped ? ', **4ms clamp** because the nesting level is > 5' : ''}). The callback does **not** run now: when the timer expires it goes to the **task queue**, and it runs once the call stack is empty and the event loop picks it up.`,
+            `\`${name}\` JS engine ka part nahi hai — ye **browser ka Timer Web API** hai. Browser ne timer #${id} start kiya (${fmt(d)}ms${clamped ? ', **4ms clamp** kyunki nesting level > 5' : ''}). Callback abhi **nahi** chalega: timer khatam hone pe ye **task queue** mein jayega, aur tab chalega jab call stack khaali ho aur event loop use uthaye.`
+          ) + (d === 0 ? L(' (0ms does not mean "immediately" — it means "as soon as possible, but in a new task".)', ' (0ms ka matlab "turant" nahi — "jitna jaldi ho sake, lekin ek naye task mein".)') : '')
+        ),
         'webapi',
         { primary: true }
       );
@@ -271,7 +286,15 @@ export class BrowserHost {
         const qi = self.taskQueue.findIndex((x) => x.timerId === n);
         if (qi >= 0) self.taskQueue.splice(qi, 1);
         self.touchRoots();
-        I.note(`clear${t.type === 'interval' ? 'Interval' : 'Timeout'}(${n})`, `Timer #${n} cancel ho gaya${qi >= 0 ? ' (uska task queue mein wait kar raha tha, woh bhi hata diya)' : ''} — callback kabhi nahi chalega.`, 'webapi', { primary: true });
+        I.note(
+          `clear${t.type === 'interval' ? 'Interval' : 'Timeout'}(${n})`,
+          bi(
+            `Timer #${n} was cancelled${qi >= 0 ? ' (its task was already waiting in the task queue — that was removed too)' : ''} — the callback will never run.`,
+            `Timer #${n} cancel ho gaya${qi >= 0 ? ' (uska task queue mein wait kar raha tha, woh bhi hata diya)' : ''} — callback kabhi nahi chalega.`
+          ),
+          'webapi',
+          { primary: true }
+        );
       }
       return undefined;
     };
@@ -293,7 +316,7 @@ export class BrowserHost {
           self.invokeCallback(cb, undefined, [], 'microtask');
         },
       });
-      I.note('queueMicrotask → microtask queue', `Callback seedha **microtask queue** mein gaya — current task/script khatam hote hi (render ya agle task se **pehle**) chalega.`, 'micro', { primary: true });
+      I.note('queueMicrotask → microtask queue', bi('The callback went straight to the **microtask queue** — it runs as soon as the current task/script finishes (**before** rendering or the next task).', 'Callback seedha **microtask queue** mein gaya — current task/script khatam hote hi (render ya agle task se **pehle**) chalega.'), 'micro', { primary: true });
       return undefined;
     }));
 
@@ -304,7 +327,15 @@ export class BrowserHost {
       self.raf.push({ id, fn: cb, cbLabel: cbLabel(cb), line: lineOf(info) });
       self.markRenderNeeded();
       self.touchRoots();
-      I.note(`requestAnimationFrame → rAF list (#${id})`, `Callback **animation frame callbacks** ki list mein gaya. Ye na task queue hai na microtask queue — ye agle **rendering opportunity** (next frame, ~${fmt(self.nextFrame)}ms) pe **style/layout/paint se theek pehle** chalega.`, 'render', { primary: true });
+      I.note(
+        `requestAnimationFrame → rAF list (#${id})`,
+        bi(
+          `The callback went into the list of **animation frame callbacks**. That is neither the task queue nor the microtask queue — it runs at the next **rendering opportunity** (next frame, ~${fmt(self.nextFrame)}ms), **right before style/layout/paint**.`,
+          `Callback **animation frame callbacks** ki list mein gaya. Ye na task queue hai na microtask queue — ye agle **rendering opportunity** (next frame, ~${fmt(self.nextFrame)}ms) pe **style/layout/paint se theek pehle** chalega.`
+        ),
+        'render',
+        { primary: true }
+      );
       return id;
     }));
     def('cancelAnimationFrame', fn('cancelAnimationFrame', 1, (_t, [id]) => {
@@ -313,7 +344,7 @@ export class BrowserHost {
       if (i >= 0) {
         self.raf.splice(i, 1);
         self.touchRoots();
-        I.note(`cancelAnimationFrame(${n})`, 'rAF callback list se hata diya.', 'render');
+        I.note(`cancelAnimationFrame(${n})`, bi('Removed the rAF callback from the list.', 'rAF callback list se hata diya.'), 'render');
       }
       return undefined;
     }));
@@ -329,7 +360,10 @@ export class BrowserHost {
       self.timeline.push({ type: 'heavy', start, end: self.time, label: `heavyWork(${fmt(d)})`, line: lineOf(info), step: self.steps.length });
       I.note(
         `heavyWork(${fmt(d)}) — main thread ${fmt(d)}ms busy`,
-        `**Simulated CPU-heavy kaam** (jaise bada loop / JSON parse): virtual clock ek hi step mein **${fmt(d)}ms** aage gaya. Is dauraan main thread busy hai: na koi timer callback, na click handler, na rendering — page **freeze** dikhta hai.${d >= 50 ? ' Ye **long task** (>50ms) hai.' : ''}`,
+        bi(
+          `**Simulated CPU-heavy work** (like a big loop / JSON parse): the virtual clock jumped **${fmt(d)}ms** in a single step. Meanwhile the main thread is busy: no timer callbacks, no click handlers, no rendering — the page looks **frozen**.${d >= 50 ? ' This is a **long task** (>50ms).' : ''}`,
+          `**Simulated CPU-heavy kaam** (jaise bada loop / JSON parse): virtual clock ek hi step mein **${fmt(d)}ms** aage gaya. Is dauraan main thread busy hai: na koi timer callback, na click handler, na rendering — page **freeze** dikhta hai.${d >= 50 ? ' Ye **long task** (>50ms) hai.' : ''}`
+        ),
         'warn',
         { primary: true }
       );
@@ -337,7 +371,7 @@ export class BrowserHost {
     }));
     def('alert', fn('alert', 1, (_t, [msg], info) => {
       self.log('warn', [], info, `[alert] ${msg === undefined ? '' : str(msg)}`);
-      I.note('alert()', '`alert()` real browser mein main thread ko **block** kar deta hai jab tak user OK na dabaye (yahan sirf console mein dikhaya).', 'warn');
+      I.note('alert()', bi('In a real browser `alert()` **blocks** the main thread until the user presses OK (here it is only shown in the console).', '`alert()` real browser mein main thread ko **block** kar deta hai jab tak user OK na dabaye (yahan sirf console mein dikhaya).'), 'warn');
       return undefined;
     }));
 
@@ -367,7 +401,15 @@ export class BrowserHost {
         I.drive(I.call(cap.resolve, undefined, [v]));
       } });
       self.touchRoots();
-      I.note(`response.${kind}() → body stream read`, `Body ek **stream** hai, isliye \`${kind}()\` bhi **promise** deta hai. Body padhna network/stream ka kaam hai → complete hone pe (yahan ~1ms baad) ek task promise resolve karega.`, 'webapi', { primary: true });
+      I.note(
+        `response.${kind}() → body stream read`,
+        bi(
+          `The body is a **stream**, so \`${kind}()\` also returns a **promise**. Reading the body is network/stream work → when it completes (here ~1ms later) a task resolves the promise.`,
+          `Body ek **stream** hai, isliye \`${kind}()\` bhi **promise** deta hai. Body padhna network/stream ka kaam hai → complete hone pe (yahan ~1ms baad) ek task promise resolve karega.`
+        ),
+        'webapi',
+        { primary: true }
+      );
       return cap.promise;
     });
     RespP.props.set('json', { value: bodyMethod('json'), writable: true, enumerable: false, configurable: true });
@@ -398,7 +440,10 @@ export class BrowserHost {
       self.touchRoots();
       I.note(
         `fetch("${u}") → Network (Web API)`,
-        `Request browser ke **network stack** ko diya gaya (~${fmt(latency)}ms latency, simulated). JS ruka nahi — \`fetch\` ne turant ek **pending promise** (#${cap.promise.id}) return kiya. Response aane pe ek **task** us promise ko resolve karega, phir \`.then\` callbacks microtasks banenge.`,
+        bi(
+          `The request was handed to the browser's **network stack** (~${fmt(latency)}ms latency, simulated). JS did not stop — \`fetch\` immediately returned a **pending promise** (#${cap.promise.id}). When the response arrives, a **task** resolves that promise, and then the \`.then\` callbacks become microtasks.`,
+          `Request browser ke **network stack** ko diya gaya (~${fmt(latency)}ms latency, simulated). JS ruka nahi — \`fetch\` ne turant ek **pending promise** (#${cap.promise.id}) return kiya. Response aane pe ek **task** us promise ko resolve karega, phir \`.then\` callbacks microtasks banenge.`
+        ),
         'webapi',
         { primary: true }
       );
@@ -444,7 +489,7 @@ export class BrowserHost {
       if (i >= 0) this.pendingRejections.splice(i, 1);
       if (p.reportedUnhandled) {
         p.reportedUnhandled = false;
-        this.sys(`(rejectionhandled) Promise #${p.id} ka handler baad mein laga`, 'sys');
+        this.sys(bi(`(rejectionhandled) a handler was attached to Promise #${p.id} later`, `(rejectionhandled) Promise #${p.id} ka handler baad mein laga`), 'sys');
       }
     }
   }
@@ -462,7 +507,7 @@ export class BrowserHost {
       I.stack.length = 0;
     }
     if (threw) this.reportUncaught(threw.value, label);
-    if (I.stack.length === 0 && reason !== 'microtask') this.microtaskCheckpoint(`callback ${label || ''} khatam → call stack khaali`);
+    if (I.stack.length === 0 && reason !== 'microtask') this.microtaskCheckpoint(bi(`callback ${label || ''} finished → call stack empty`, `callback ${label || ''} khatam → call stack khaali`));
   }
 
   reportUncaught(value, where) {
@@ -472,7 +517,10 @@ export class BrowserHost {
     this.console.push(Object.freeze({ kind: 'error', text, tag: '', line: null, time: this.time, step: this.steps.length }));
     this.record('error', null, {
       title: `❌ Uncaught ${isObject(value) && value.errorData ? preview(value, 1, true) : preview(value, 1, true)}`,
-      text: `Exception ko kisi ne \`catch\` nahi kiya, isliye browser ne use console mein **report** kiya aur ${where === 'script' ? 'script ka **baaki code skip** ho gaya' : 'ye callback wahin ruk gaya'}. Lekin **event loop nahi rukta** — pehle se registered timers / promises / listeners aage bhi chalenge.`,
+      text: bi(
+        `Nobody \`catch\`-ed the exception, so the browser **reported** it in the console and ${where === 'script' ? 'the **rest of the script was skipped**' : 'this callback stopped right there'}. But **the event loop does not stop** — timers / promises / listeners registered earlier still run.`,
+        `Exception ko kisi ne \`catch\` nahi kiya, isliye browser ne use console mein **report** kiya aur ${where === 'script' ? 'script ka **baaki code skip** ho gaya' : 'ye callback wahin ruk gaya'}. Lekin **event loop nahi rukta** — pehle se registered timers / promises / listeners aage bhi chalenge.`
+      ),
       kind: 'err',
     });
   }
@@ -486,14 +534,26 @@ export class BrowserHost {
         this.phase = 'microtasks';
         this.record('checkpoint', null, {
           title: `Microtask checkpoint (${this.microtasks.length} queued)`,
-          text: `${why ? `${why}. ` : ''}Ab **microtask checkpoint**: microtask queue ko **poora khaali** kiya jayega — beech mein jo naye microtasks aayenge woh bhi isi checkpoint mein chalenge. Iske baad hi event loop agla task / render dekhega.`,
+          text: B(() =>
+            (why ? `${T(why)}. ` : '') +
+            L(
+              'Now the **microtask checkpoint**: the microtask queue is **drained completely** — new microtasks queued meanwhile also run in this same checkpoint. Only after that does the event loop look at the next task / render.',
+              'Ab **microtask checkpoint**: microtask queue ko **poora khaali** kiya jayega — beech mein jo naye microtasks aayenge woh bhi isi checkpoint mein chalenge. Iske baad hi event loop agla task / render dekhega.'
+            )
+          ),
           kind: 'micro',
         });
       }
       let count = 0;
       while (this.microtasks.length) {
         if (++count > this.maxMicrotasksPerCheckpoint) {
-          throw new Abort('starve', `Microtasks event loop ko **starve** kar rahe hain: ek hi checkpoint mein ${this.maxMicrotasksPerCheckpoint}+ microtasks chal gaye aur queue khaali hi nahi ho rahi. Real browser mein page yahin **freeze** ho jata (na task, na render).`);
+          throw new Abort(
+            'starve',
+            bi(
+              `Microtasks are **starving** the event loop: ${this.maxMicrotasksPerCheckpoint}+ microtasks ran in a single checkpoint and the queue never empties. A real browser page would **freeze** right here (no tasks, no rendering).`,
+              `Microtasks event loop ko **starve** kar rahe hain: ek hi checkpoint mein ${this.maxMicrotasksPerCheckpoint}+ microtasks chal gaye aur queue khaali hi nahi ho rahi. Real browser mein page yahin **freeze** ho jata (na task, na render).`
+            )
+          );
         }
         const job = this.microtasks.shift();
         this.touchRoots();
@@ -513,7 +573,7 @@ export class BrowserHost {
         this.I.stack.length = 0;
         this.curMicro = null;
         if (this.steps.length === before) {
-          this.record('microtask', null, { title: `Microtask: ${job.label}`, text: `Microtask queue se **${job.label}** chala.`, kind: 'micro' });
+          this.record('microtask', null, { title: `Microtask: ${job.label}`, text: bi(`**${job.label}** ran from the microtask queue.`, `Microtask queue se **${job.label}** chala.`), kind: 'micro' });
         }
         this.time = Math.max(this.time, start + 0.005);
         this.timeline.push({ type: 'micro', start, end: this.time, label: job.label, step: before });
@@ -543,7 +603,10 @@ export class BrowserHost {
       this.console.push(Object.freeze({ kind: 'error', text, tag: '', line: null, time: this.time, step: this.steps.length }));
       this.record('error', null, {
         title: '❌ Unhandled promise rejection',
-        text: `Promise #${p.id} **reject** hua aur microtask checkpoint ke end tak uspe koi \`.catch\`/rejection handler nahi laga → browser ne **"Uncaught (in promise)"** report kiya (aur \`unhandledrejection\` event fire hota hai). Fix: chain ke end mein \`.catch(...)\` ya \`try/await/catch\`.`,
+        text: bi(
+          `Promise #${p.id} was **rejected** and by the end of the microtask checkpoint no \`.catch\`/rejection handler was attached → the browser reported **"Uncaught (in promise)"** (and fires the \`unhandledrejection\` event). Fix: \`.catch(...)\` at the end of the chain, or \`try/await/catch\`.`,
+          `Promise #${p.id} **reject** hua aur microtask checkpoint ke end tak uspe koi \`.catch\`/rejection handler nahi laga → browser ne **"Uncaught (in promise)"** report kiya (aur \`unhandledrejection\` event fire hota hai). Fix: chain ke end mein \`.catch(...)\` ya \`try/await/catch\`.`
+        ),
         kind: 'err',
       });
     }
@@ -570,31 +633,35 @@ export class BrowserHost {
       if (threw) this.reportUncaught(threw.value, 'script');
       else
         this.record('task-end', null, {
-          title: 'Script khatam → call stack khaali',
-          text: 'Poora script (pehla **task**) chal gaya; global execution context stack se hat gaya. Ab event loop pehle **microtask queue** khaali karega, phir agla task / rendering.',
+          title: bi('Script finished → call stack empty', 'Script khatam → call stack khaali'),
+          text: bi(
+            'The whole script (the first **task**) has run; the global execution context left the stack. Now the event loop first drains the **microtask queue**, then the next task / rendering.',
+            'Poora script (pehla **task**) chal gaya; global execution context stack se hat gaya. Ab event loop pehle **microtask queue** khaali karega, phir agla task / rendering.'
+          ),
           kind: 'stack',
         });
-      this.microtaskCheckpoint('Script task khatam');
+      this.microtaskCheckpoint(bi('Script task finished', 'Script task khatam'));
       this.endTask(scriptTask, 0);
       this.fireLoadEvents();
       this.loop();
     } catch (e) {
       if (e instanceof Abort) {
-        this.stopReason = { code: e.code, message: e.message };
+        this.stopReason = { code: e.code, message: e.text ?? e.message };
         error = null;
       } else if (e instanceof RangeError && /call stack/i.test(e.message)) {
-        this.stopReason = { code: 'native-stack', message: 'Interpreter ka native stack bhar gaya (bahut gehri recursion). Simulation roka gaya.' };
+        this.stopReason = { code: 'native-stack', message: bi("The interpreter's native stack overflowed (very deep recursion). Simulation stopped.", 'Interpreter ka native stack bhar gaya (bahut gehri recursion). Simulation roka gaya.') };
       } else {
         error = e;
       }
     }
     if (this.stopReason) {
-      this.sys(`⛔ ${stripMd(this.stopReason.message)}`, 'warn');
+      const msg = this.stopReason.message;
+      this.sys(B(() => `⛔ ${stripMd(T(msg))}`), 'warn');
       try {
         this.steps.length = Math.min(this.steps.length, this.maxSteps - 1);
         I.stack.length = 0;
         this.phase = 'stopped';
-        this.recordFinal('limit', '⛔ Simulation roka gaya', this.stopReason.message, 'err');
+        this.recordFinal('limit', bi('⛔ Simulation stopped', '⛔ Simulation roka gaya'), this.stopReason.message, 'err');
       } catch {}
     }
     return error;
@@ -626,8 +693,8 @@ export class BrowserHost {
   loop() {
     const I = this.I;
     for (;;) {
-      if (this.tasksRun > this.maxTasks) throw new Abort('tasks', `${this.maxTasks}+ tasks chal chuke — shayad \`setInterval\` / rAF loop kabhi band nahi hota. Simulation yahan roka.`);
-      if (this.time > this.maxTime) throw new Abort('time', `Virtual time ${this.maxTime / 1000}s se aage chala gaya — simulation yahan roka.`);
+      if (this.tasksRun > this.maxTasks) throw new Abort('tasks', bi(`${this.maxTasks}+ tasks have run — maybe a \`setInterval\` / rAF loop never stops. Simulation stopped here.`, `${this.maxTasks}+ tasks chal chuke — shayad \`setInterval\` / rAF loop kabhi band nahi hota. Simulation yahan roka.`));
+      if (this.time > this.maxTime) throw new Abort('time', bi(`Virtual time went past ${this.maxTime / 1000}s — simulation stopped here.`, `Virtual time ${this.maxTime / 1000}s se aage chala gaya — simulation yahan roka.`));
       this.expire();
       if (this.renderDue()) {
         this.renderFrame();
@@ -647,7 +714,17 @@ export class BrowserHost {
       this.timeline.push({ type: 'idle', start: from, end: this.time, label: 'idle' });
     }
     this.phase = 'done';
-    this.recordFinal('done', '✅ Event loop idle — sab khatam', `Call stack khaali, task queue khaali, microtask queue khaali, koi timer/request pending nahi${this.listeners.length ? `. ${this.listeners.length} event listener(s) abhi bhi registered hain — event loop ab user input ka **wait** karega (upar "Simulate click" try karo)` : ''}. Total virtual time: **${fmt(this.time)}ms**.`, 'ok');
+    const nl = this.listeners.length;
+    const total = fmt(this.time);
+    this.recordFinal(
+      'done',
+      bi('✅ Event loop idle — all done', '✅ Event loop idle — sab khatam'),
+      bi(
+        `Call stack empty, task queue empty, microtask queue empty, no timer/request pending${nl ? `. ${nl} event listener(s) are still registered — the event loop now **waits** for user input (try "Simulate click" above)` : ''}. Total virtual time: **${total}ms**.`,
+        `Call stack khaali, task queue khaali, microtask queue khaali, koi timer/request pending nahi${nl ? `. ${nl} event listener(s) abhi bhi registered hain — event loop ab user input ka **wait** karega (upar "Simulate click" try karo)` : ''}. Total virtual time: **${total}ms**.`
+      ),
+      'ok'
+    );
   }
 
   nextEventTime() {
@@ -674,22 +751,32 @@ export class BrowserHost {
         const t = d.t;
         t.state = 'queued';
         this.enqueueTask({ source: 'timer', timerId: t.id, label: `${t.type === 'interval' ? 'setInterval' : 'setTimeout'} cb: ${t.cbLabel}`, line: t.cb.node?.loc?.start.line, cbId: t.cb.id, fn: t.cb, run: () => this.runTimer(t) });
-        lines.push(`Timer #${t.id} (${fmt(t.delay)}ms, ${fmt(t.fireAt)}ms pe) expire hua → callback \`${t.cbLabel}\` **task queue** mein gaya.`);
+        lines.push(bi(`Timer #${t.id} (${fmt(t.delay)}ms) expired at ${fmt(t.fireAt)}ms → callback \`${t.cbLabel}\` went to the **task queue**.`, `Timer #${t.id} (${fmt(t.delay)}ms, ${fmt(t.fireAt)}ms pe) expire hua → callback \`${t.cbLabel}\` **task queue** mein gaya.`));
       } else if (d.kind === 'fetch') {
         const f = d.f;
         this.fetches.splice(this.fetches.indexOf(f), 1);
         this.enqueueTask({ source: 'network', label: f.kind === 'body' ? `body read: ${f.url}` : `fetch response: ${f.url}`, cap: f.cap, run: () => this.runFetchTask(f) });
-        lines.push(f.kind === 'body' ? `Response body (${f.url}) poora padh liya → resolve karne wala **task** queue hua.` : `Network se \`${f.url}\` ka response aaya → **networking task** queue hua (ye fetch promise #${f.cap.promise.id} ko resolve karega).`);
+        lines.push(
+          f.kind === 'body'
+            ? bi(`Response body (${f.url}) fully read → a **task** that resolves it was queued.`, `Response body (${f.url}) poora padh liya → resolve karne wala **task** queue hua.`)
+            : bi(`The response for \`${f.url}\` arrived from the network → a **networking task** was queued (it will resolve fetch promise #${f.cap.promise.id}).`, `Network se \`${f.url}\` ka response aaya → **networking task** queue hua (ye fetch promise #${f.cap.promise.id} ko resolve karega).`)
+        );
       } else {
         const u = d.u;
         u.done = true;
         this.enqueueTask({ source: 'input', label: `user ${u.type}: ${u.selector}`, run: () => this.runUserEvent(u) });
-        lines.push(`User ne \`${u.selector}\` pe **${u.type}** kiya (${fmt(u.at)}ms) → browser ne input event ka **task** queue kiya${this.time - u.at > 1 ? ` — lekin main thread busy tha, isliye ye ${fmt(this.time - u.at)}ms **late** handle hoga (input delay!)` : ''}.`);
+        const lag = this.time - u.at > 1 ? fmt(this.time - u.at) : null;
+        lines.push(
+          bi(
+            `The user did a **${u.type}** on \`${u.selector}\` (${fmt(u.at)}ms) → the browser queued a **task** for the input event${lag ? ` — but the main thread was busy, so it is handled ${lag}ms **late** (input delay!)` : ''}.`,
+            `User ne \`${u.selector}\` pe **${u.type}** kiya (${fmt(u.at)}ms) → browser ne input event ka **task** queue kiya${lag ? ` — lekin main thread busy tha, isliye ye ${lag}ms **late** handle hoga (input delay!)` : ''}.`
+          )
+        );
       }
     }
     this.touchRoots();
     this.phase = 'idle';
-    this.record('enqueue', null, { title: due.length === 1 ? `${due[0].kind === 'timer' ? 'Timer expire' : due[0].kind === 'fetch' ? 'Network response' : 'User input'} → task queue` : `${due.length} items → task queue`, text: lines.join('\n'), kind: 'macro' });
+    this.record('enqueue', null, { title: due.length === 1 ? `${due[0].kind === 'timer' ? 'Timer expire' : due[0].kind === 'fetch' ? 'Network response' : 'User input'} → task queue` : `${due.length} items → task queue`, text: B(() => lines.map((x) => T(x)).join('\n')), kind: 'macro' });
   }
 
   runTask(task) {
@@ -701,8 +788,11 @@ export class BrowserHost {
     task.step = this.steps.length;
     this.openEvent = { type: 'task', start, label: task.label };
     this.record('task', null, {
-      title: `Event loop → task uthaya: ${task.label}`,
-      text: `Call stack khaali hai aur microtask queue bhi, isliye event loop ne **task queue** se sabse purana task (${task.source}) uthaya: **${task.label}**. Ek iteration mein sirf **ek** task chalta hai; uske baad microtasks, phir (agar frame due ho) rendering.`,
+      title: bi(`Event loop → picked a task: ${task.label}`, `Event loop → task uthaya: ${task.label}`),
+      text: bi(
+        `The call stack is empty and so is the microtask queue, so the event loop took the oldest task (${task.source}) from the **task queue**: **${task.label}**. Only **one** task runs per iteration; then microtasks, then rendering (if a frame is due).`,
+        `Call stack khaali hai aur microtask queue bhi, isliye event loop ne **task queue** se sabse purana task (${task.source}) uthaya: **${task.label}**. Ek iteration mein sirf **ek** task chalta hai; uske baad microtasks, phir (agar frame due ho) rendering.`
+      ),
       kind: 'macro',
     });
     try {
@@ -710,7 +800,7 @@ export class BrowserHost {
     } finally {
       I.stack.length = 0;
     }
-    this.microtaskCheckpoint(`Task "${task.label}" khatam → call stack khaali`);
+    this.microtaskCheckpoint(bi(`Task "${task.label}" finished → call stack empty`, `Task "${task.label}" khatam → call stack khaali`));
     this.endTask(task, start);
     this.phase = 'idle';
   }
@@ -734,7 +824,7 @@ export class BrowserHost {
       t.fireAt = this.time + d;
       t.nesting++;
       this.touchRoots();
-      this.I.note('setInterval re-arm', `Interval #${t.id} ne khud ko dobara schedule kiya: agla fire ~${fmt(t.fireAt)}ms pe.`, 'webapi');
+      this.I.note('setInterval re-arm', bi(`Interval #${t.id} scheduled itself again: next fire at ~${fmt(t.fireAt)}ms.`, `Interval #${t.id} ne khud ko dobara schedule kiya: agla fire ~${fmt(t.fireAt)}ms pe.`), 'webapi');
     }
   }
 
@@ -748,7 +838,10 @@ export class BrowserHost {
     }
     this.record('host', null, {
       title: f.kind === 'body' ? `Body ready → promise resolve` : `fetch response → promise #${f.cap.promise.id} ${f.cap.promise.state}`,
-      text: `Networking task ne promise #${f.cap.promise.id} ko **${f.cap.promise.state}** kiya. Iske \`then\`/\`await\` reactions ab **microtask queue** mein hain — task khatam hote hi chalenge.`,
+      text: bi(
+        `The networking task made promise #${f.cap.promise.id} **${f.cap.promise.state}**. Its \`then\`/\`await\` reactions are now in the **microtask queue** — they run as soon as this task finishes.`,
+        `Networking task ne promise #${f.cap.promise.id} ko **${f.cap.promise.state}** kiya. Iske \`then\`/\`await\` reactions ab **microtask queue** mein hain — task khatam hote hi chalenge.`
+      ),
       kind: 'webapi',
     });
   }
@@ -756,7 +849,7 @@ export class BrowserHost {
   runUserEvent(u) {
     const nodes = this.dom.querySelectorAll(u.selector);
     if (!nodes.length) {
-      this.sys(`(simulated ${u.type}: "${u.selector}" match nahi hua)`, 'warn');
+      this.sys(bi(`(simulated ${u.type}: "${u.selector}" matched nothing)`, `(simulated ${u.type}: "${u.selector}" match nahi hua)`), 'warn');
       return;
     }
     this.dispatch(nodes[0], u.type, { trusted: true });
@@ -810,7 +903,10 @@ export class BrowserHost {
       if (e.eventState.stopped || !e.getOwn('bubbles').value) break;
     }
     e.writeOwnData('currentTarget', null);
-    if (!any && trusted) this.sys(`(${type} on ${node ? `<${node.tag}>` : 'window'}: koi listener nahi)`);
+    if (!any && trusted) {
+      const where = node ? `<${node.tag}>` : 'window';
+      this.sys(bi(`(${type} on ${where}: no listener)`, `(${type} on ${where}: koi listener nahi)`));
+    }
     return !e.getOwn('defaultPrevented').value;
   }
 
@@ -842,10 +938,19 @@ export class BrowserHost {
     const late = start - vsync;
     this.record('render', null, {
       title: `🎞 Frame #${n} — rendering opportunity (${fmt(start)}ms)`,
-      text:
-        `Vsync aaya aur kuch render karna baaki hai, isliye event loop ne **update the rendering** shuru kiya: rAF callbacks → style → layout → paint → composite.` +
-        (dropped > 0 ? `\n⚠️ Render ${fmt(since)}ms se pending tha — beech ke **${dropped} frame(s) drop** hue (main thread busy tha) → user ko **jank/freeze** dikha.` : '') +
-        (late > 1 ? ` Frame vsync se ${fmt(late)}ms late hai.` : ''),
+      text: B(() =>
+        L(
+          'A vsync arrived and there is something to render, so the event loop started **update the rendering**: rAF callbacks → style → layout → paint → composite.',
+          'Vsync aaya aur kuch render karna baaki hai, isliye event loop ne **update the rendering** shuru kiya: rAF callbacks → style → layout → paint → composite.'
+        ) +
+        (dropped > 0
+          ? L(
+              `\n⚠️ A render had been pending since ${fmt(since)}ms — **${dropped} frame(s) were dropped** in between (the main thread was busy) → the user saw **jank/freeze**.`,
+              `\n⚠️ Render ${fmt(since)}ms se pending tha — beech ke **${dropped} frame(s) drop** hue (main thread busy tha) → user ko **jank/freeze** dikha.`
+            )
+          : '') +
+        (late > 1 ? L(` The frame is ${fmt(late)}ms late vs. vsync.`, ` Frame vsync se ${fmt(late)}ms late hai.`) : '')
+      ),
       kind: 'render',
     });
     // 1. animation frame callbacks (only those registered before this frame started)
@@ -867,25 +972,25 @@ export class BrowserHost {
       this.record('render', null, { title, text, kind: 'render' });
     };
     if (dom.dirty.style || dom.dirty.layout) {
-      phase('style', `Style recalc (frame #${n})`, 'Browser ne har element ke liye **computed style** nikala (CSS rules + inline styles match karke).', () => {
+      phase('style', `Style recalc (frame #${n})`, bi('The browser computed the **computed style** of every element (by matching CSS rules + inline styles).', 'Browser ne har element ke liye **computed style** nikala (CSS rules + inline styles match karke).'), () => {
         dom.dirty.style = false;
       });
     }
     if (dom.dirty.layout) {
-      phase('layout', `Layout / reflow (frame #${n})`, 'Har element ka **size aur position** calculate hua (geometry). DOM ke text/width/structure badle the, isliye layout zaroori tha.', () => {
+      phase('layout', `Layout / reflow (frame #${n})`, bi("The **size and position** of every element was calculated (geometry). The DOM's text/width/structure had changed, so layout was needed.", 'Har element ka **size aur position** calculate hua (geometry). DOM ke text/width/structure badle the, isliye layout zaroori tha.'), () => {
         dom.layout();
         dom.layoutVer++;
       });
     }
     if (dom.dirty.paint) {
-      phase('paint', `Paint (frame #${n}) → screen update`, 'Pixels ki **paint records** bani (text, colors, borders). Ab jaake DOM ke changes **screen pe dikhenge** — usse pehle chahe DOM kitni baar bhi badla ho, user ko kuch nahi dikha.', () => {
+      phase('paint', `Paint (frame #${n}) → screen update`, bi('**Paint records** for the pixels were created (text, colors, borders). Only now do the DOM changes **show up on screen** — no matter how many times the DOM changed before, the user saw nothing.', 'Pixels ki **paint records** bani (text, colors, borders). Ab jaake DOM ke changes **screen pe dikhenge** — usse pehle chahe DOM kitni baar bhi badla ho, user ko kuch nahi dikha.'), () => {
         dom.dirty.paint = false;
         if (dom.dirty.layout) dom.layout();
         this.screen = Object.freeze({ tree: this.domTree(), frame: n, time: this.time });
       });
     }
     if (dom.dirty.composite) {
-      phase('composite', `Composite (frame #${n})`, 'Layers ko GPU pe jod ke final frame display hua. (`transform`/`opacity` changes sirf is step ko trigger karte hain — isliye animations ke liye sabse saste hain.)', () => {
+      phase('composite', `Composite (frame #${n})`, bi('The layers were combined on the GPU and the final frame was displayed. (`transform`/`opacity` changes trigger only this step — that is why they are the cheapest for animations.)', 'Layers ko GPU pe jod ke final frame display hua. (`transform`/`opacity` changes sirf is step ko trigger karte hain — isliye animations ke liye sabse saste hain.)'), () => {
         dom.dirty.composite = false;
         this.screen = Object.freeze({ tree: this.domTree(), frame: n, time: this.time });
       });
@@ -903,7 +1008,7 @@ export class BrowserHost {
   forceLayout(what, info) {
     const dom = this.dom;
     if (!(dom.dirty.style || dom.dirty.layout)) {
-      this.I.note(`${what} (layout clean)`, `Layout already up-to-date tha, isliye \`${what}\` ki value seedhi mil gayi (koi extra kaam nahi).`, 'render');
+      this.I.note(`${what} (layout clean)`, bi(`Layout was already up to date, so the value of \`${what}\` was available directly (no extra work).`, `Layout already up-to-date tha, isliye \`${what}\` ki value seedhi mil gayi (koi extra kaam nahi).`), 'render');
       return;
     }
     const s = this.time;
@@ -915,7 +1020,10 @@ export class BrowserHost {
     this.timeline.push({ type: 'forced', start: s, end: this.time, label: `forced layout: ${what}`, line: info?.node?.loc?.start.line ?? this.I.frame?.line, step: this.steps.length });
     this.I.note(
       `⚠️ Forced synchronous layout (${what})`,
-      `DOM pichhle write ke baad **dirty** tha, aur script ne \`${what}\` padha — browser ko sahi value dene ke liye **abhi isi waqt** style + layout calculate karna pada (${fmt(cost)}ms, frame ka wait kiye bina). Loop mein write→read→write→read = **layout thrashing**. Fix: pehle saare reads, phir saare writes (ya rAF mein writes).`,
+      bi(
+        `The DOM was **dirty** after the previous write, and the script read \`${what}\` — to return a correct value the browser had to calculate style + layout **right now** (${fmt(cost)}ms, without waiting for the frame). write→read→write→read in a loop = **layout thrashing**. Fix: do all reads first, then all writes (or do the writes in rAF).`,
+        `DOM pichhle write ke baad **dirty** tha, aur script ne \`${what}\` padha — browser ko sahi value dene ke liye **abhi isi waqt** style + layout calculate karna pada (${fmt(cost)}ms, frame ka wait kiye bina). Loop mein write→read→write→read = **layout thrashing**. Fix: pehle saare reads, phir saare writes (ya rAF mein writes).`
+      ),
       'warn',
       { primary: true }
     );
@@ -957,7 +1065,12 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
   const changed = (what, msg, n) => {
     dom.invalidate(what);
     host.markRenderNeeded();
-    I.note(msg.title, msg.text + ' **Screen pe ye abhi nahi dikha** — DOM sirf memory mein badla hai; pixels agle **paint** (rendering step) mein update honge.', 'render', { primary: msg.primary !== false });
+    I.note(
+      msg.title,
+      B(() => T(msg.text) + L(' **This is not on screen yet** — the DOM changed only in memory; the pixels update at the next **paint** (rendering step).', ' **Screen pe ye abhi nahi dikha** — DOM sirf memory mein badla hai; pixels agle **paint** (rendering step) mein update honge.')),
+      'render',
+      { primary: msg.primary !== false }
+    );
   };
   const toNode = (v, info) => {
     if (!isObject(v) || !v.domNode) I.throwError('TypeError', `Failed to execute 'appendChild' on 'Node': parameter 1 is not of type 'Node'.`, info?.node);
@@ -987,7 +1100,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
         n.children.push(tn);
       }
     }
-    changed('text', { title: `${label(n)}.textContent = "${s.length > 30 ? s.slice(0, 29) + '…' : s}"`, text: `DOM node ${label(n)} ka text badla → layout + paint **dirty** mark hue.` }, n);
+    changed('text', { title: `${label(n)}.textContent = "${s.length > 30 ? s.slice(0, 29) + '…' : s}"`, text: bi(`The text of DOM node ${label(n)} changed → layout + paint are marked **dirty**.`, `DOM node ${label(n)} ka text badla → layout + paint **dirty** mark hue.`) }, n);
   });
   for (const name of ['innerText', 'nodeValue']) NodeP.props.set(name, NodeP.props.get('textContent'));
   accessor(NodeP, 'parentNode', (t) => host.wrap(nodeOf(t).parent?.type === 'document' ? null : nodeOf(t).parent));
@@ -1005,7 +1118,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     const i = before ? parent.children.indexOf(before) : -1;
     if (i >= 0) parent.children.splice(i, 0, child);
     else parent.children.push(child);
-    changed('structure', { title: `${label(parent)}.appendChild(${label(child)})`, text: `Naya node DOM tree mein juda → style + layout + paint **dirty**.` }, parent);
+    changed('structure', { title: `${label(parent)}.appendChild(${label(child)})`, text: bi('A new node joined the DOM tree → style + layout + paint **dirty**.', 'Naya node DOM tree mein juda → style + layout + paint **dirty**.') }, parent);
   };
   method(NodeP, 'appendChild', 1, (t, [c], info) => {
     append(nodeOf(t, info), toNode(c, info), info);
@@ -1019,7 +1132,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     const n = toNode(c, info);
     if (n.parent !== nodeOf(t, info)) I.throwError('Error', "Failed to execute 'removeChild' on 'Node': The node to be removed is not a child of this node.", info?.node);
     detach(n);
-    changed('structure', { title: `removeChild(${label(n)})`, text: 'Node DOM se hata (lekin agar JS mein reference bacha hai toh object memory mein rahega — **detached DOM node**).' }, n);
+    changed('structure', { title: `removeChild(${label(n)})`, text: bi('The node left the DOM (but if JS still holds a reference, the object stays in memory — a **detached DOM node**).', 'Node DOM se hata (lekin agar JS mein reference bacha hai toh object memory mein rahega — **detached DOM node**).') }, n);
     return c;
   });
   method(NodeP, 'contains', 1, (t, [o]) => !!o?.domNode && [...nodeOf(t).walk()].includes(o.domNode));
@@ -1027,7 +1140,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     const n = nodeOf(t, info);
     if (!n.parent) return undefined;
     detach(n);
-    changed('structure', { title: `${label(n)}.remove()`, text: 'Element DOM se hata. Agar JS variable abhi bhi isko point kar raha hai toh ye **detached DOM node** ban ke memory mein rahega (common leak).' }, n);
+    changed('structure', { title: `${label(n)}.remove()`, text: bi('The element left the DOM. If a JS variable still points to it, it stays in memory as a **detached DOM node** (a common leak).', 'Element DOM se hata. Agar JS variable abhi bhi isko point kar raha hai toh ye **detached DOM node** ban ke memory mein rahega (common leak).') }, n);
     return undefined;
   });
   const appendMany = (prepend) => (t, nodes, info) => {
@@ -1048,7 +1161,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     p.children.forEach((c) => (c.parent = null));
     p.children = [];
     appendMany(false)(t, nodes, info);
-    if (!nodes.length) changed('structure', { title: `${label(p)}.replaceChildren()`, text: 'Saare children hata diye.' }, p);
+    if (!nodes.length) changed('structure', { title: `${label(p)}.replaceChildren()`, text: bi('Removed all children.', 'Saare children hata diye.') }, p);
     return undefined;
   });
   method(NodeP, 'cloneNode', 1, (t, [deep]) => {
@@ -1074,7 +1187,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
   accessor(ElemP, 'className', (t) => nodeOf(t).attrs.class || '', (t, [v]) => {
     const n = nodeOf(t);
     n.attrs.class = str(v);
-    changed('class', { title: `${label(n)}.className = "${str(v)}"`, text: 'Class badli → style recalc (aur shayad layout/paint) zaroori.' }, n);
+    changed('class', { title: `${label(n)}.className = "${str(v)}"`, text: bi('The class changed → style recalc (and maybe layout/paint) needed.', 'Class badli → style recalc (aur shayad layout/paint) zaroori.') }, n);
   });
   accessor(ElemP, 'tagName', (t) => nodeOf(t).tag.toUpperCase());
   accessor(ElemP, 'children', (t) => I.newArray(nodeOf(t).elementChildren().map((c) => host.wrap(c))));
@@ -1094,30 +1207,30 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     n.children.forEach((c) => (c.parent = null));
     n.children = [];
     parseHTML(str(v), n);
-    changed('structure', { title: `${label(n)}.innerHTML = …`, text: 'Browser ne HTML string **parse** karke naye nodes banaye (simplified parser) → style + layout + paint dirty.' }, n);
+    changed('structure', { title: `${label(n)}.innerHTML = …`, text: bi('The browser **parsed** the HTML string and created new nodes (simplified parser) → style + layout + paint dirty.', 'Browser ne HTML string **parse** karke naye nodes banaye (simplified parser) → style + layout + paint dirty.') }, n);
   });
   accessor(ElemP, 'hidden', (t) => nodeOf(t).style.display === 'none', (t, [v]) => {
     const n = nodeOf(t);
     if (I.toBoolean(v)) n.style.display = 'none';
     else delete n.style.display;
-    changed('style:display', { title: `${label(n)}.hidden = ${I.toBoolean(v)}`, text: 'display badla → layout dirty.' }, n);
+    changed('style:display', { title: `${label(n)}.hidden = ${I.toBoolean(v)}`, text: bi('display changed → layout dirty.', 'display badla → layout dirty.') }, n);
   });
   accessor(ElemP, 'value', (t) => nodeOf(t).attrs.value ?? '', (t, [v]) => {
     nodeOf(t).attrs.value = str(v);
-    changed('attr', { title: 'value set', text: 'Input value badli.' }, nodeOf(t));
+    changed('attr', { title: 'value set', text: bi('The input value changed.', 'Input value badli.') }, nodeOf(t));
   });
   accessor(ElemP, 'disabled', (t) => 'disabled' in nodeOf(t).attrs, (t, [v]) => {
     const n = nodeOf(t);
     if (I.toBoolean(v)) n.attrs.disabled = '';
     else delete n.attrs.disabled;
-    changed('style:color', { title: `disabled = ${I.toBoolean(v)}`, text: 'Disabled state badli (paint).' }, n);
+    changed('style:color', { title: `disabled = ${I.toBoolean(v)}`, text: bi('The disabled state changed (paint).', 'Disabled state badli (paint).') }, n);
   });
   method(ElemP, 'setAttribute', 2, (t, [k, v]) => {
     const n = nodeOf(t);
     const key = str(k).toLowerCase();
     if (key === 'style') n.style = parseStyle(str(v));
     else n.attrs[key] = str(v);
-    changed(key === 'style' ? 'structure' : 'attr', { title: `setAttribute('${key}', …)`, text: 'Attribute badla → style recalc.' }, n);
+    changed(key === 'style' ? 'structure' : 'attr', { title: `setAttribute('${key}', …)`, text: bi('Attribute changed → style recalc.', 'Attribute badla → style recalc.') }, n);
     return undefined;
   });
   method(ElemP, 'getAttribute', 1, (t, [k]) => {
@@ -1128,7 +1241,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
   method(ElemP, 'hasAttribute', 1, (t, [k]) => str(k).toLowerCase() in nodeOf(t).attrs);
   method(ElemP, 'removeAttribute', 1, (t, [k]) => {
     delete nodeOf(t).attrs[str(k).toLowerCase()];
-    changed('attr', { title: 'removeAttribute', text: 'Attribute hata.' }, nodeOf(t));
+    changed('attr', { title: 'removeAttribute', text: bi('Attribute removed.', 'Attribute hata.') }, nodeOf(t));
     return undefined;
   });
   method(ElemP, 'matches', 1, (t, [s]) => matches(nodeOf(t), str(s)));
@@ -1160,17 +1273,17 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
       changed(`style:${key}`, {
         title: `${label(n)}.style.${key} = "${val}"`,
         text: comp
-          ? `\`${key}\` sirf **composite** step trigger karta hai (layout/paint skip) — animation ke liye sabse sasta property.`
+          ? bi(`\`${key}\` triggers only the **composite** step (layout/paint skipped) — the cheapest property to animate.`, `\`${key}\` sirf **composite** step trigger karta hai (layout/paint skip) — animation ke liye sabse sasta property.`)
           : paintOnly
-            ? `\`${key}\` geometry nahi badalta → **layout skip**, sirf style + paint + composite.`
-            : `\`${key}\` geometry (size/position) badal sakta hai → style + **layout** + paint sab dirty.`,
+            ? bi(`\`${key}\` does not change geometry → **layout skipped**, only style + paint + composite.`, `\`${key}\` geometry nahi badalta → **layout skip**, sirf style + paint + composite.`)
+            : bi(`\`${key}\` can change geometry (size/position) → style + **layout** + paint all dirty.`, `\`${key}\` geometry (size/position) badal sakta hai → style + **layout** + paint sab dirty.`),
       }, n);
     };
     so.setHook = (key, v) => {
       if (typeof key !== 'string') return undefined;
       if (key === 'cssText') {
         n.style = parseStyle(str(v));
-        changed('structure', { title: 'style.cssText = …', text: 'Poori inline style replace hui.' }, n);
+        changed('structure', { title: 'style.cssText = …', text: bi('The whole inline style was replaced.', 'Poori inline style replace hui.') }, n);
         return true;
       }
       setStyle(key, v);
@@ -1202,7 +1315,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
       }
     }
     n.attrs.class = set.join(' ');
-    changed('class', { title: `classList.${name}(${args.map((a) => `'${str(a)}'`).join(', ')})`, text: `${label(n)} ki class list badli → **style recalc** (CSS rules dobara match) + layout/paint.` }, n);
+    changed('class', { title: `classList.${name}(${args.map((a) => `'${str(a)}'`).join(', ')})`, text: bi(`The class list of ${label(n)} changed → **style recalc** (CSS rules matched again) + layout/paint.`, `${label(n)} ki class list badli → **style recalc** (CSS rules dobara match) + layout/paint.`) }, n);
     return r;
   });
   clsOp('add', 'add');
@@ -1265,7 +1378,15 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     host.listeners.push({ id, node, isWindow, type: ty, fn: cb, once, line: lineOf(info), cbLabel: cbLabel(cb), targetLabel });
     if (node) dom.ver++;
     host.touchRoots();
-    I.note(`addEventListener('${ty}') on ${targetLabel}`, `Listener browser (Web API / DOM) ke paas register hua. Callback abhi nahi chalega — jab \`${ty}\` event hoga tab browser ek **task** queue karega (user click) ya script se \`dispatch\`/\`click()\` hone pe turant chalega.`, 'webapi', { primary: true });
+    I.note(
+      `addEventListener('${ty}') on ${targetLabel}`,
+      bi(
+        `The listener is registered with the browser (Web API / DOM). The callback does not run now — when a \`${ty}\` event happens the browser queues a **task** (user click), or it runs immediately when the script calls \`dispatch\`/\`click()\`.`,
+        `Listener browser (Web API / DOM) ke paas register hua. Callback abhi nahi chalega — jab \`${ty}\` event hoga tab browser ek **task** queue karega (user click) ya script se \`dispatch\`/\`click()\` hone pe turant chalega.`
+      ),
+      'webapi',
+      { primary: true }
+    );
     return undefined;
   };
   const removeListener = (targetNode, isWindow) => (t, [type, cb]) => {
@@ -1274,7 +1395,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
     if (i >= 0) {
       host.listeners.splice(i, 1);
       host.touchRoots();
-      I.note('removeEventListener', 'Listener hata — ab callback (aur jo closure woh pakde hue tha) garbage collect ho sakta hai.', 'webapi');
+      I.note('removeEventListener', bi('Listener removed — the callback (and any closure it was holding) can now be garbage collected.', 'Listener hata — ab callback (aur jo closure woh pakde hue tha) garbage collect ho sakta hai.'), 'webapi');
     }
     return undefined;
   };
@@ -1291,7 +1412,15 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
   });
   method(ElemP, 'click', 0, (t, _a, info) => {
     const n = nodeOf(t, info);
-    I.note(`${label(n)}.click() — synthetic event`, 'Script se `click()` call karne pe listeners **isi waqt synchronously** chalte hain (current call stack ke andar) — real user click ki tarah alag task nahi banta, aur listeners ke **beech microtasks nahi chalte**.', 'stack', { primary: true });
+    I.note(
+      `${label(n)}.click() — synthetic event`,
+      bi(
+        'When the script calls `click()`, the listeners run **right now, synchronously** (inside the current call stack) — unlike a real user click no separate task is created, and **no microtasks run between** listeners.',
+        'Script se `click()` call karne pe listeners **isi waqt synchronously** chalte hain (current call stack ke andar) — real user click ki tarah alag task nahi banta, aur listeners ke **beech microtasks nahi chalte**.'
+      ),
+      'stack',
+      { primary: true }
+    );
     host.dispatch(n, 'click', { trusted: false });
     return undefined;
   });
@@ -1349,7 +1478,7 @@ function installDom(I, host, { def, fn, cbLabel, lineOf, num, str }) {
   method(DocP, 'createElement', 1, (_t, [tag], info) => {
     const n = new DomNode('element', str(tag));
     const w = host.wrap(n);
-    I.note(`createElement('${n.tag}')`, 'Naya element **memory mein** bana — abhi DOM tree mein nahi hai (detached), isliye screen/layout pe koi asar nahi jab tak append na ho.', 'stack');
+    I.note(`createElement('${n.tag}')`, bi('A new element was created **in memory** — it is not in the DOM tree yet (detached), so it does not affect the screen/layout until it is appended.', 'Naya element **memory mein** bana — abhi DOM tree mein nahi hai (detached), isliye screen/layout pe koi asar nahi jab tak append na ho.'), 'stack');
     return w;
   });
   method(DocP, 'createTextNode', 1, (_t, [s]) => {
@@ -1424,7 +1553,7 @@ function toPlain(I, v, depth = 0) {
 function mockData(url) {
   const u = url.toLowerCase();
   if (/users?\/?\d*$|\/me\b|user/.test(u)) return { id: 1, name: 'Asha', role: 'admin' };
-  if (/posts?/.test(u)) return [{ id: 1, title: 'Event loop samjho' }, { id: 2, title: 'Microtasks vs tasks' }];
+  if (/posts?/.test(u)) return [{ id: 1, title: L('Understand the event loop', 'Event loop samjho') }, { id: 2, title: 'Microtasks vs tasks' }];
   if (/todos?/.test(u)) return [{ id: 1, title: 'Learn JS runtime', done: false }];
   return { url, ok: true, message: 'simulated response' };
 }

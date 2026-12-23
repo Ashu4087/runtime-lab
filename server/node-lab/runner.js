@@ -36,12 +36,26 @@ export const LIMITS = {
   maxQueue: 16,
 };
 
-/** Error with an HTTP status, understood by server.js (err.status). */
+/**
+ * Error with an HTTP status, understood by server.js (err.status).
+ * `message` may be a plain string or a bilingual { en, hi } value: err.message is the English text,
+ * err.hi the Hinglish one; route() sends the one matching the UI language (ctx.lang).
+ */
 export class LabError extends Error {
   constructor(status, message) {
-    super(message);
+    const bil = message != null && typeof message === 'object';
+    super(bil ? message.en : message);
     this.status = status;
+    if (bil && message.hi) this.hi = message.hi;
   }
+}
+
+/** Bilingual message value for LabError / results: msg('English', 'Hinglish'). */
+export const msg = (en, hi) => ({ en, hi });
+
+/** Error text in the caller's language ('en' | 'hi'). */
+export function errorText(err, lang = 'en') {
+  return lang === 'hi' && err?.hi ? err.hi : err?.message || String(err);
 }
 
 /* ------------------------------------------------------------------ concurrency gate */
@@ -52,7 +66,7 @@ function acquire(signal) {
     active++;
     return Promise.resolve();
   }
-  if (waiting.length >= LIMITS.maxQueue) throw new LabError(429, 'Lab busy hai (bahut saare runs ek saath). Thodi der baad try karo.');
+  if (waiting.length >= LIMITS.maxQueue) throw new LabError(429, msg('The lab is busy (too many runs at once). Please try again in a moment.', 'Lab busy hai (bahut saare runs ek saath). Thodi der baad try karo.'));
   return new Promise((resolve, reject) => {
     const w = { resolve, reject };
     waiting.push(w);
@@ -78,18 +92,18 @@ export function gateStats() {
 const FILE_RE = /^(?:[A-Za-z0-9_][\w.-]{0,63}\/){0,3}[A-Za-z0-9_][\w.-]{0,63}$/;
 
 function validateFiles(files) {
-  if (!files || typeof files !== 'object' || Array.isArray(files)) throw new LabError(400, 'files must be an object { name: content }');
+  if (!files || typeof files !== 'object' || Array.isArray(files)) throw new LabError(400, msg('files must be an object { name: content }', 'files ek object hona chahiye { name: content }'));
   const entries = Object.entries(files);
-  if (entries.length > LIMITS.maxFiles) throw new LabError(400, `Max ${LIMITS.maxFiles} files allowed`);
+  if (entries.length > LIMITS.maxFiles) throw new LabError(400, msg(`At most ${LIMITS.maxFiles} files are allowed`, `Max ${LIMITS.maxFiles} files allowed hain`));
   let total = 0;
   for (const [name, content] of entries) {
-    if (!FILE_RE.test(name) || name.split('/').some((p) => p === '..' || p === '.')) throw new LabError(400, `Invalid file name: ${name}`);
-    if (typeof content !== 'string') throw new LabError(400, `File ${name}: content must be a string`);
+    if (!FILE_RE.test(name) || name.split('/').some((p) => p === '..' || p === '.')) throw new LabError(400, msg(`Invalid file name: ${name}`, `File ka naam galat hai: ${name}`));
+    if (typeof content !== 'string') throw new LabError(400, msg(`File ${name}: content must be a string`, `File ${name}: content string hona chahiye`));
     const bytes = Buffer.byteLength(content);
-    if (bytes > LIMITS.maxFileBytes) throw new LabError(400, `File ${name} too large (max ${LIMITS.maxFileBytes / 1024} KB)`);
+    if (bytes > LIMITS.maxFileBytes) throw new LabError(400, msg(`File ${name} is too large (max ${LIMITS.maxFileBytes / 1024} KB)`, `File ${name} bahut badi hai (max ${LIMITS.maxFileBytes / 1024} KB)`));
     total += bytes;
   }
-  if (total > LIMITS.maxTotalBytes) throw new LabError(400, 'Code too large');
+  if (total > LIMITS.maxTotalBytes) throw new LabError(400, msg('Code is too large', 'Code bahut bada hai'));
   return entries;
 }
 
@@ -371,7 +385,7 @@ export function route(method, p, fn) {
         if (ctx.res.headersSent || ctx.res.destroyed) return;
         const status = err.status || 500;
         if (status >= 500) console.error('[node-lab]', err);
-        ctx.json({ error: err.message || String(err) }, status === 499 ? 400 : status);
+        ctx.json({ error: errorText(err, ctx.lang) }, status === 499 ? 400 : status);
       }
     },
   };
@@ -381,32 +395,32 @@ export function route(method, p, fn) {
 export const v = {
   str(val, name, { max = 100000, def, allowEmpty = true } = {}) {
     if (val == null && def !== undefined) return def;
-    if (typeof val !== 'string') throw new LabError(400, `${name} must be a string`);
-    if (!allowEmpty && !val.trim()) throw new LabError(400, `${name} is empty`);
-    if (val.length > max) throw new LabError(400, `${name} too long (max ${max} chars)`);
+    if (typeof val !== 'string') throw new LabError(400, msg(`${name} must be a string`, `${name} string hona chahiye`));
+    if (!allowEmpty && !val.trim()) throw new LabError(400, msg(`${name} is empty`, `${name} khaali hai`));
+    if (val.length > max) throw new LabError(400, msg(`${name} is too long (max ${max} characters)`, `${name} bahut lamba hai (max ${max} characters)`));
     return val;
   },
   int(val, name, { min = 0, max = 1e9, def } = {}) {
     if ((val == null || val === '') && def !== undefined) return def;
     const n = Number(val);
-    if (!Number.isFinite(n) || Math.floor(n) !== n) throw new LabError(400, `${name} must be an integer`);
-    if (n < min || n > max) throw new LabError(400, `${name} must be between ${min} and ${max}`);
+    if (!Number.isFinite(n) || Math.floor(n) !== n) throw new LabError(400, msg(`${name} must be a whole number`, `${name} whole number hona chahiye`));
+    if (n < min || n > max) throw new LabError(400, msg(`${name} must be between ${min} and ${max}`, `${name} ${min} aur ${max} ke beech hona chahiye`));
     return n;
   },
   num(val, name, { min = -1e12, max = 1e12, def } = {}) {
     if ((val == null || val === '') && def !== undefined) return def;
     const n = Number(val);
-    if (!Number.isFinite(n) || n < min || n > max) throw new LabError(400, `${name} must be a number between ${min} and ${max}`);
+    if (!Number.isFinite(n) || n < min || n > max) throw new LabError(400, msg(`${name} must be a number between ${min} and ${max}`, `${name} ${min} aur ${max} ke beech ka number hona chahiye`));
     return n;
   },
   bool(val, name, { def = false } = {}) {
     if (val == null) return def;
-    if (typeof val !== 'boolean') throw new LabError(400, `${name} must be true/false`);
+    if (typeof val !== 'boolean') throw new LabError(400, msg(`${name} must be true or false`, `${name} true ya false hona chahiye`));
     return val;
   },
   oneOf(val, name, list, { def } = {}) {
     if (val == null && def !== undefined) return def;
-    if (!list.includes(val)) throw new LabError(400, `${name} must be one of: ${list.join(', ')}`);
+    if (!list.includes(val)) throw new LabError(400, msg(`${name} must be one of: ${list.join(', ')}`, `${name} inme se ek hona chahiye: ${list.join(', ')}`));
     return val;
   },
 };

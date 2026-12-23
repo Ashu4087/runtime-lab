@@ -25,6 +25,7 @@ import {
   NESTED_UPDATE_LIMIT, NESTED_PASSIVE_UPDATE_LIMIT, RE_RENDER_LIMIT,
   laneName, lanesToNames, flagNames,
 } from './constants.js';
+import { bi, L, bcat, both, pick } from './text.js';
 
 export const is = Object.is;
 const HostEffectMask = 0b0111111111111111; // clears Incomplete / ShouldCapture, keeps DidCapture
@@ -279,13 +280,13 @@ export function createReconciler(host, env) {
     return env.getCurrentEventPriority();
   }
   function laneReason(lane) {
-    if (currentTransition !== null && isTransitionLane(lane)) return '`startTransition` ke andar → **TransitionLane** (non-urgent, interruptible)';
-    if ((executionContext & CommitContext) !== NoContext && lane === SyncLane) return 'commit phase (jaise `useLayoutEffect`) ke andar → **SyncLane**';
-    if (isFlushingPassiveEffects) return `passive effect (\`useEffect\`) ke andar → **${laneName(lane)}**`;
+    if (currentTransition !== null && isTransitionLane(lane)) return bi('inside `startTransition` → **TransitionLane** (non-urgent, interruptible)', '`startTransition` ke andar → **TransitionLane** (non-urgent, interruptible)');
+    if ((executionContext & CommitContext) !== NoContext && lane === SyncLane) return bi('inside the commit phase (e.g. `useLayoutEffect`) → **SyncLane**', 'commit phase (jaise `useLayoutEffect`) ke andar → **SyncLane**');
+    if (isFlushingPassiveEffects) return bi(`inside a passive effect (\`useEffect\`) → **${laneName(lane)}**`, `passive effect (\`useEffect\`) ke andar → **${laneName(lane)}**`);
     const ev = env.currentEventName?.();
-    if (ev && lane === SyncLane) return `discrete event (\`${ev}\`) ke andar → **SyncLane**`;
+    if (ev && lane === SyncLane) return bi(`inside a discrete event (\`${ev}\`) → **SyncLane**`, `discrete event (\`${ev}\`) ke andar → **SyncLane**`);
     if (ev && lane === InputContinuousLane) return `continuous event (\`${ev}\`) → **InputContinuousLane**`;
-    if (lane === DefaultLane) return 'kisi React event ke bahar (timer / promise / initial render) → **DefaultLane**';
+    if (lane === DefaultLane) return bi('outside any React event (timer / promise / initial render) → **DefaultLane**', 'kisi React event ke bahar (timer / promise / initial render) → **DefaultLane**');
     return `→ **${laneName(lane)}**`;
   }
 
@@ -377,7 +378,14 @@ export function createReconciler(host, env) {
         }
       } else if (expirationTime <= currentTime) {
         if (!(root.expiredLanes & lane) && T.want(1)) {
-          step(1, 'expire', { title: `${laneName(lane)} expire ho gayi (starvation)`, text: `Ye lane ${Math.round(currentTime - expirationTime + 5000)}ms se pending thi. React ab ise **expired** maan ke bina time-slicing ke (sync) render karega taaki update kabhi starve na ho.` });
+          const waited = Math.round(currentTime - expirationTime + 5000);
+          step(1, 'expire', {
+            title: bi(`${laneName(lane)} expired (starvation)`, `${laneName(lane)} expire ho gayi (starvation)`),
+            text: bi(
+              `This lane has been pending for ${waited}ms. React now treats it as **expired** and renders it without time slicing (sync), so the update can never starve.`,
+              `Ye lane ${waited}ms se pending thi. React ab ise **expired** maan ke bina time-slicing ke (sync) render karega taaki update kabhi starve na ho.`
+            ),
+          });
         }
         root.expiredLanes |= lane;
       }
@@ -512,7 +520,12 @@ export function createReconciler(host, env) {
       env.reactError(
         "Warning: Maximum update depth exceeded. This can happen when a component calls setState inside useEffect, but useEffect either doesn't have a dependency array, or one of the dependencies changes on every render."
       );
-      env.abort?.('useEffect → setState → render → useEffect … infinite loop. Real React mein ye chalta rehta (har baar naya task), tab slow ho jata. Lab ne simulation yahin rok di.');
+      env.abort?.(
+        bi(
+          'useEffect → setState → render → useEffect … infinite loop. Real React would keep going (a new task every time) and the tab would get slow. The lab stopped the simulation here.',
+          'useEffect → setState → render → useEffect … infinite loop. Real React mein ye chalta rehta (har baar naya task), tab slow ho jata. Lab ne simulation yahin rok di.'
+        )
+      );
     }
   }
 
@@ -544,7 +557,14 @@ export function createReconciler(host, env) {
     const newCallbackPriority = getHighestPriorityLane(nextLanes);
     const existingCallbackPriority = root.callbackPriority;
     if (existingCallbackPriority === newCallbackPriority) {
-      if (want(2)) step(2, 'ensure', { title: 'ensureRootIsScheduled → existing task reuse', text: `Root pe pehle se **${laneName(existingCallbackPriority)}** priority ka kaam scheduled hai, isliye naya task nahi bana. Ye update usi render mein **batch** ho jayega.` });
+      if (want(2))
+        step(2, 'ensure', {
+          title: 'ensureRootIsScheduled → existing task reuse',
+          text: bi(
+            `The root already has work scheduled at **${laneName(existingCallbackPriority)}** priority, so no new task is created. This update will be **batched** into that same render.`,
+            `Root pe pehle se **${laneName(existingCallbackPriority)}** priority ka kaam scheduled hai, isliye naya task nahi bana. Ye update usi render mein **batch** ho jayega.`
+          ),
+        });
       return;
     }
     let interrupted = false;
@@ -566,7 +586,10 @@ export function createReconciler(host, env) {
       if (want(1))
         step(1, 'ensure', {
           title: 'ensureRootIsScheduled → SyncLane: microtask',
-          text: `Next lanes = **${lanesStr(nextLanes)}**. SyncLane ka kaam Scheduler mein nahi jaata: React use **syncQueue** mein daalta hai aur ek **microtask** schedule karta hai (\`scheduleMicrotask(flushSyncCallbacks)\`). Event handler khatam hote hi render hoga — beech ke saare setState ek saath (batched).${interrupted ? '\n⚠️ Ek paused (time-sliced) render chal raha tha — ab woh **interrupt** hoga, kyunki SyncLane zyada urgent hai.' : ''}`,
+          text: bi(
+            `Next lanes = **${lanesStr(nextLanes)}**. SyncLane work does not go to the Scheduler: React puts it in the **syncQueue** and schedules a **microtask** (\`scheduleMicrotask(flushSyncCallbacks)\`). The render happens right after the event handler finishes — all setState calls in between are applied together (batched).${interrupted ? '\n⚠️ A paused (time-sliced) render was in progress — it will now be **interrupted**, because SyncLane is more urgent.' : ''}`,
+            `Next lanes = **${lanesStr(nextLanes)}**. SyncLane ka kaam Scheduler mein nahi jaata: React use **syncQueue** mein daalta hai aur ek **microtask** schedule karta hai (\`scheduleMicrotask(flushSyncCallbacks)\`). Event handler khatam hote hi render hoga — beech ke saare setState ek saath (batched).${interrupted ? '\n⚠️ Ek paused (time-sliced) render chal raha tha — ab woh **interrupt** hoga, kyunki SyncLane zyada urgent hai.' : ''}`
+          ),
           kind: 'micro',
         });
     } else {
@@ -580,7 +603,10 @@ export function createReconciler(host, env) {
       if (want(1))
         step(1, 'ensure', {
           title: `ensureRootIsScheduled → Scheduler task (${C.PRIORITY_NAMES[schedulerPriorityLevel]})`,
-          text: `Next lanes = **${lanesStr(nextLanes)}** → event priority → Scheduler priority **${C.PRIORITY_NAMES[schedulerPriorityLevel]}**. \`scheduleCallback(performConcurrentWorkOnRoot)\` se task queue mein gaya; Scheduler use **MessageChannel** message ke through baad mein chalayega (abhi render nahi hua).${interrupted ? '\n⚠️ Purana scheduled/paused kaam cancel hua — zyada urgent lanes aa gayi (**interruption**).' : ''}`,
+          text: bi(
+            `Next lanes = **${lanesStr(nextLanes)}** → event priority → Scheduler priority **${C.PRIORITY_NAMES[schedulerPriorityLevel]}**. \`scheduleCallback(performConcurrentWorkOnRoot)\` put a task in the queue; the Scheduler will run it later through a **MessageChannel** message (no render yet).${interrupted ? '\n⚠️ The old scheduled/paused work was cancelled — more urgent lanes arrived (**interruption**).' : ''}`,
+            `Next lanes = **${lanesStr(nextLanes)}** → event priority → Scheduler priority **${C.PRIORITY_NAMES[schedulerPriorityLevel]}**. \`scheduleCallback(performConcurrentWorkOnRoot)\` se task queue mein gaya; Scheduler use **MessageChannel** message ke through baad mein chalayega (abhi render nahi hua).${interrupted ? '\n⚠️ Purana scheduled/paused kaam cancel hua — zyada urgent lanes aa gayi (**interruption**).' : ''}`
+          ),
           kind: 'macro',
         });
     }
@@ -691,8 +717,11 @@ export function createReconciler(host, env) {
     root._didRetryAfterError = true;
     if (want(1))
       step(1, 'error', {
-        title: 'Render error → React ek baar dobara (sync) try karta hai',
-        text: 'Render ke dauraan error aaya. Real React (18) pehle **ek baar synchronously dobara render** karta hai — shayad error kisi concurrent data race ki wajah se tha. Agar phir bhi error aaya to root unmount ho jayega (koi error boundary nahi hai).',
+        title: bi('Render error → React tries once more (sync)', 'Render error → React ek baar dobara (sync) try karta hai'),
+        text: bi(
+          'An error was thrown during render. Real React (18) first **renders once more, synchronously** — maybe the error came from a concurrent data race. If it throws again, the root is unmounted (there is no error boundary).',
+          'Render ke dauraan error aaya. Real React (18) pehle **ek baar synchronously dobara render** karta hai — shayad error kisi concurrent data race ki wajah se tha. Agar phir bhi error aaya to root unmount ho jayega (koi error boundary nahi hai).'
+        ),
         kind: 'err',
       });
     root._rootError = null;
@@ -718,8 +747,11 @@ export function createReconciler(host, env) {
         if (includesOnlyTransitions(lanes)) {
           if (want(1))
             step(1, 'suspend', {
-              title: 'Transition suspend hui → commit NAHI kiya (purana UI dikhta rahega)',
-              text: `Ye render sirf **transition lanes** (${lanesStr(lanes)}) ka tha aur ek already-visible Suspense boundary ko fallback dikhana padta. React aisa nahi karta: transitions **already revealed content ko chhupate nahi**. Isliye root ko *suspended* mark kiya (\`markRootSuspended\`) aur commit skip. Data aane pe **ping** hoga aur render dobara chalega. Tab tak \`isPending\` true rahega.`,
+              title: bi('Transition suspended → NOT committed (the old UI stays visible)', 'Transition suspend hui → commit NAHI kiya (purana UI dikhta rahega)'),
+              text: bi(
+                `This render was only for **transition lanes** (${lanesStr(lanes)}) and it would have had to show the fallback of an already-visible Suspense boundary. React doesn't do that: transitions **never hide content that is already revealed**. So the root is marked *suspended* (\`markRootSuspended\`) and the commit is skipped. When the data arrives there will be a **ping** and the render runs again. Until then \`isPending\` stays true.`,
+                `Ye render sirf **transition lanes** (${lanesStr(lanes)}) ka tha aur ek already-visible Suspense boundary ko fallback dikhana padta. React aisa nahi karta: transitions **already revealed content ko chhupate nahi**. Isliye root ko *suspended* mark kiya (\`markRootSuspended\`) aur commit skip. Data aane pe **ping** hoga aur render dobara chalega. Tab tak \`isPending\` true rahega.`
+              ),
               kind: 'warn',
             });
           break;
@@ -762,12 +794,13 @@ export function createReconciler(host, env) {
       T.renderPassStart?.(renderPassInfo);
       if (want(1))
         step(1, 'render-start', {
-          title: `Render phase shuru — prepareFreshStack (${lanesStr(lanes)})`,
-          text:
-            (interruptedWip
-              ? `⚠️ Pichla adhoora render (${lanesStr(interruptedLanes)}) **phenk diya gaya** — uska workInProgress tree discard. `
-              : '') +
-            `\`createWorkInProgress(root.current)\` se HostRoot ka **workInProgress** fiber bana (ya alternate reuse hua — double buffering). Ab work loop har fiber pe \`beginWork\` (neeche jaate hue) aur \`completeWork\` (upar aate hue) chalayega. Render phase **pure** hai: DOM ko abhi touch nahi kiya jaata.`,
+          title: bi(`Render phase starts — prepareFreshStack (${lanesStr(lanes)})`, `Render phase shuru — prepareFreshStack (${lanesStr(lanes)})`),
+          text: bi(
+            (interruptedWip ? `⚠️ The previous unfinished render (${lanesStr(interruptedLanes)}) was **thrown away** — its workInProgress tree is discarded. ` : '') +
+              `\`createWorkInProgress(root.current)\` created the HostRoot **workInProgress** fiber (or reused the alternate — double buffering). Now the work loop runs \`beginWork\` on every fiber (going down) and \`completeWork\` (coming back up). The render phase is **pure**: the DOM is not touched yet.`,
+            (interruptedWip ? `⚠️ Pichla adhoora render (${lanesStr(interruptedLanes)}) **phenk diya gaya** — uska workInProgress tree discard. ` : '') +
+              `\`createWorkInProgress(root.current)\` se HostRoot ka **workInProgress** fiber bana (ya alternate reuse hua — double buffering). Ab work loop har fiber pe \`beginWork\` (neeche jaate hue) aur \`completeWork\` (upar aate hue) chalayega. Render phase **pure** hai: DOM ko abhi touch nahi kiya jaata.`
+          ),
           kind: 'react',
           fiber: rootWorkInProgress,
         });
@@ -810,8 +843,11 @@ export function createReconciler(host, env) {
     if (fresh) prepareFreshStack(root, lanes);
     else if (want(1))
       step(1, 'resume', {
-        title: `Render resume (${lanesStr(lanes)}) — wahin se jahan ruka tha`,
-        text: `Scheduler ne naya time slice diya. \`workInProgress\` = ${label(workInProgress)} se work loop aage badhega. Beech mein koi zyada urgent update nahi aaya, isliye purana kaam reuse hua (restart nahi).`,
+        title: bi(`Render resume (${lanesStr(lanes)}) — right where it stopped`, `Render resume (${lanesStr(lanes)}) — wahin se jahan ruka tha`),
+        text: bi(
+          `The Scheduler gave a new time slice. The work loop continues from \`workInProgress\` = ${label(workInProgress)}. No more urgent update arrived in between, so the earlier work is reused (no restart).`,
+          `Scheduler ne naya time slice diya. \`workInProgress\` = ${label(workInProgress)} se work loop aage badhega. Beech mein koi zyada urgent update nahi aaya, isliye purana kaam reuse hua (restart nahi).`
+        ),
         kind: 'react',
         fiber: workInProgress,
       });
@@ -833,8 +869,11 @@ export function createReconciler(host, env) {
     if (workInProgress !== null) {
       if (want(1))
         step(1, 'yield', {
-          title: `shouldYield() = true → main thread browser ko wapas (${(now() - sliceStart).toFixed(1)}ms slice)`,
-          text: `Transition render **time-sliced** hai: har fiber ke baad \`shouldYield()\` check hota hai. ~5ms ho gaye, isliye React ruk gaya (${units} fibers is slice mein). Adhoora workInProgress tree memory mein hai; \`performConcurrentWorkOnRoot\` ek **continuation** return karta hai aur Scheduler naya MessageChannel task post karega. Beech mein browser input events handle kar sakta hai aur paint kar sakta hai.`,
+          title: bi(`shouldYield() = true → main thread back to the browser (${(now() - sliceStart).toFixed(1)}ms slice)`, `shouldYield() = true → main thread browser ko wapas (${(now() - sliceStart).toFixed(1)}ms slice)`),
+          text: bi(
+            `The transition render is **time-sliced**: \`shouldYield()\` is checked after every fiber. ~5ms have passed, so React paused (${units} fibers in this slice). The unfinished workInProgress tree stays in memory; \`performConcurrentWorkOnRoot\` returns a **continuation** and the Scheduler will post a new MessageChannel task. In between, the browser can handle input events and paint.`,
+            `Transition render **time-sliced** hai: har fiber ke baad \`shouldYield()\` check hota hai. ~5ms ho gaye, isliye React ruk gaya (${units} fibers is slice mein). Adhoora workInProgress tree memory mein hai; \`performConcurrentWorkOnRoot\` ek **continuation** return karta hai aur Scheduler naya MessageChannel task post karega. Beech mein browser input events handle kar sakta hai aur paint kar sakta hai.`
+          ),
           kind: 'macro',
           fiber: workInProgress,
         });
@@ -860,10 +899,16 @@ export function createReconciler(host, env) {
           title: `Render phase complete (${C.EXIT_NAMES[workInProgressRootExitStatus]})`,
           text:
             workInProgressRootExitStatus === RootCompleted
-              ? 'Poora workInProgress tree ban gaya: har fiber pe flags (Placement / Update / ChildDeletion / Passive…) lag chuke hain aur `subtreeFlags` upar tak bubble ho gaye. Ab **commit phase** — ye synchronous hai, beech mein ruk nahi sakta.'
+              ? bi(
+                  'The whole workInProgress tree is built: every fiber has its flags (Placement / Update / ChildDeletion / Passive…) and `subtreeFlags` have bubbled all the way up. Next: the **commit phase** — it is synchronous and cannot pause in the middle.',
+                  'Poora workInProgress tree ban gaya: har fiber pe flags (Placement / Update / ChildDeletion / Passive…) lag chuke hain aur `subtreeFlags` upar tak bubble ho gaye. Ab **commit phase** — ye synchronous hai, beech mein ruk nahi sakta.'
+                )
               : workInProgressRootExitStatus === RootSuspendedWithDelay || workInProgressRootExitStatus === RootSuspended
-                ? 'Render khatam, lekin kisi component ne **suspend** kiya (promise throw kiya). Ab decide hoga: fallback commit karein ya wait karein.'
-                : 'Render khatam (error ke saath). Root pe error update capture hua.',
+                ? bi(
+                    'Render finished, but a component **suspended** (threw a promise). Now React decides: commit the fallback or wait.',
+                    'Render khatam, lekin kisi component ne **suspend** kiya (promise throw kiya). Ab decide hoga: fallback commit karein ya wait karein.'
+                  )
+                : bi('Render finished (with an error). An error update was captured on the root.', 'Render khatam (error ke saath). Root pe error update capture hua.'),
           kind: 'react',
         });
     }
@@ -908,11 +953,17 @@ export function createReconciler(host, env) {
           workInProgress = next;
           if (want(1))
             step(1, 'unwind', {
-              title: `unwindWork → ${label(next)} ne throw capture kiya`,
+              title: bi(`unwindWork → ${label(next)} captured the throw`, `unwindWork → ${label(next)} ne throw capture kiya`),
               text:
                 next.tag === SuspenseComponent
-                  ? `Suspend hue component se upar ki taraf **unwind** karte hue nearest **Suspense boundary** mili. Uspe \`DidCapture\` flag laga; ab React isi boundary pe dobara \`beginWork\` karega aur is baar **fallback** render karega.`
-                  : 'Error HostRoot tak unwind hua. Root apne children ko hata ke (null) dobara render karega — poora app unmount (koi error boundary nahi).',
+                  ? bi(
+                      `While **unwinding** upward from the suspended component, React found the nearest **Suspense boundary**. It gets the \`DidCapture\` flag; now React runs \`beginWork\` on this boundary again and this time renders the **fallback**.`,
+                      `Suspend hue component se upar ki taraf **unwind** karte hue nearest **Suspense boundary** mili. Uspe \`DidCapture\` flag laga; ab React isi boundary pe dobara \`beginWork\` karega aur is baar **fallback** render karega.`
+                    )
+                  : bi(
+                      'The error unwound up to HostRoot. The root will render again with its children removed (null) — the whole app unmounts (no error boundary).',
+                      'Error HostRoot tak unwind hua. Root apne children ko hata ke (null) dobara render karega — poora app unmount (koi error boundary nahi).'
+                    ),
               kind: 'warn',
               fiber: next,
             });
@@ -991,10 +1042,13 @@ export function createReconciler(host, env) {
       const boundary = getNearestSuspenseBoundaryToCapture(returnFiber);
       if (want(1))
         step(1, 'suspend', {
-          title: `${label(sourceFiber)} ne promise throw kiya → SUSPEND`,
+          title: bi(`${label(sourceFiber)} threw a promise → SUSPEND`, `${label(sourceFiber)} ne promise throw kiya → SUSPEND`),
           text: boundary
-            ? `Component ka data ready nahi tha, isliye usne ek **promise (thenable) throw** kiya. React ne nearest \`<Suspense>\` boundary dhoondhi aur uspe \`ShouldCapture\` lagaya. Promise pe **ping listener** attach hua — resolve hone pe root dobara render schedule hoga.`
-            : `Promise throw hua lekin upar koi \`<Suspense>\` boundary nahi hai.`,
+            ? bi(
+                `The component's data was not ready, so it **threw a promise (thenable)**. React found the nearest \`<Suspense>\` boundary and set \`ShouldCapture\` on it. A **ping listener** was attached to the promise — when it resolves, a new render of the root is scheduled.`,
+                `Component ka data ready nahi tha, isliye usne ek **promise (thenable) throw** kiya. React ne nearest \`<Suspense>\` boundary dhoondhi aur uspe \`ShouldCapture\` lagaya. Promise pe **ping listener** attach hua — resolve hone pe root dobara render schedule hoga.`
+              )
+            : bi(`A promise was thrown, but there is no \`<Suspense>\` boundary above it.`, `Promise throw hua lekin upar koi \`<Suspense>\` boundary nahi hai.`),
           kind: 'warn',
           fiber: sourceFiber,
           line: sourceFiber._line,
@@ -1023,7 +1077,10 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'error', {
         title: `Render error in ${label(sourceFiber)}`,
-        text: `\`${String(value?.message ?? value)}\`\nError boundary nahi mila (mini-React mein class components nahi hain), isliye error **HostRoot** tak jayega → root apna content unmount karega.`,
+        text: bi(
+          `\`${String(value?.message ?? value)}\`\nNo error boundary was found (mini-React has no class components), so the error goes up to **HostRoot** → the root unmounts its content.`,
+          `\`${String(value?.message ?? value)}\`\nError boundary nahi mila (mini-React mein class components nahi hain), isliye error **HostRoot** tak jayega → root apna content unmount karega.`
+        ),
         kind: 'err',
         fiber: sourceFiber,
         line: env.line(),
@@ -1084,7 +1141,10 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'ping', {
         title: `Promise resolve → pingSuspendedRoot (${lanesStr(pingedLanes)})`,
-        text: 'Jis promise ki wajah se render suspend hua tha woh **resolve** ho gaya. React root ko **ping** karta hai (`markRootPinged`) aur `ensureRootIsScheduled` — suspended lanes ab dobara try hongi.',
+        text: bi(
+          'The promise that made the render suspend has **resolved**. React **pings** the root (`markRootPinged`) and calls `ensureRootIsScheduled` — the suspended lanes will now be tried again.',
+          'Jis promise ki wajah se render suspend hua tha woh **resolve** ho gaya. React root ko **ping** karta hai (`markRootPinged`) aur `ensureRootIsScheduled` — suspended lanes ab dobara try hongi.'
+        ),
         kind: 'micro',
       });
     if (workInProgressRoot === root && isSubsetOfLanes(workInProgressRootRenderLanes, pingedLanes)) {
@@ -1101,7 +1161,10 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'retry', {
         title: `Suspense retry → ${laneName(retryLane)}`,
-        text: 'Fallback dikhate waqt commit phase mein promise pe **retry listener** laga tha. Promise resolve hua → `retryTimedOutBoundary`: boundary pe **RetryLane** ka update schedule hua. Agle render mein primary children (asli content) dobara try honge.',
+        text: bi(
+          'When the fallback was committed, a **retry listener** was attached to the promise. The promise resolved → `retryTimedOutBoundary`: an update on a **RetryLane** is scheduled on the boundary. The next render tries the primary children (the real content) again.',
+          'Fallback dikhate waqt commit phase mein promise pe **retry listener** laga tha. Promise resolve hua → `retryTimedOutBoundary`: boundary pe **RetryLane** ka update schedule hua. Agle render mein primary children (asli content) dobara try honge.'
+        ),
         kind: 'micro',
         fiber: boundaryFiber,
       });
@@ -1232,7 +1295,7 @@ export function createReconciler(host, env) {
     let resolvedType = type;
     if (typeof type === 'function') {
       if (type.prototype && type.prototype.isReactComponent) {
-        throw new Error(`Class components (${type.name}) mini-React mein supported nahi hain — function component + hooks use karo.`);
+        throw new Error(L(`Class components (${type.name}) are not supported in mini-React — use a function component + hooks.`, `Class components (${type.name}) mini-React mein supported nahi hain — function component + hooks use karo.`));
       }
       fiberTag = FunctionComponent;
     } else if (typeof type === 'string') {
@@ -1534,7 +1597,7 @@ export function createReconciler(host, env) {
         }
         return resultingFirstChild;
       }
-      if (reconcileLog) reconcileLog.push({ kind: 'map', note: 'key mismatch → baaki old children ko Map(key → fiber) mein daala' });
+      if (reconcileLog) reconcileLog.push({ kind: 'map', note: bi('key mismatch → put the remaining old children into a Map(key → fiber)', 'key mismatch → baaki old children ko Map(key → fiber) mein daala') });
       const existingChildren = mapRemainingChildren(returnFiber, oldFiber);
       for (; newIdx < newChildren.length; newIdx++) {
         const newFiber = updateFromMap(existingChildren, returnFiber, newIdx, newChildren[newIdx], lanes);
@@ -1695,12 +1758,12 @@ export function createReconciler(host, env) {
       case HostComponent:
         return updateHostComponent(current, workInProgress, renderLanes);
       case HostText:
-        traceBegin(workInProgress, 3, 'HostText: iska koi child nahi hota — seedha completeWork.');
+        traceBegin(workInProgress, 3, bi('HostText: it has no children — straight to completeWork.', 'HostText: iska koi child nahi hota — seedha completeWork.'));
         return null;
       case Fragment:
       case Mode:
         reconcileChildren(current, workInProgress, workInProgress.tag === Mode ? workInProgress.pendingProps.children : workInProgress.pendingProps, renderLanes);
-        traceBegin(workInProgress, 3, `${workInProgress.tag === Mode ? 'StrictMode' : 'Fragment'}: sirf children reconcile hote hain, koi DOM node nahi.`);
+        traceBegin(workInProgress, 3, bi(`${workInProgress.tag === Mode ? 'StrictMode' : 'Fragment'}: only the children are reconciled, no DOM node.`, `${workInProgress.tag === Mode ? 'StrictMode' : 'Fragment'}: sirf children reconcile hote hain, koi DOM node nahi.`));
         return workInProgress.child;
       case ContextProvider:
         return updateContextProvider(current, workInProgress, renderLanes);
@@ -1775,11 +1838,26 @@ export function createReconciler(host, env) {
     }
     if (nextChildren === null && workInProgress.stateNode._rootError) workInProgress.flags |= C.Callback;
     if (nextChildren === prevChildren && !(workInProgress.flags & C.Callback)) {
-      traceBegin(workInProgress, 2, `HostRoot: \`root.render()\` wala element same hai (${processed} root updates) → \`bailoutOnAlreadyFinishedWork\`. childLanes dekh ke React neeche sirf un fibers tak jaayega jinpe kaam hai.`);
+      traceBegin(
+        workInProgress,
+        2,
+        bi(
+          `HostRoot: the \`root.render()\` element is the same (${processed} root updates) → \`bailoutOnAlreadyFinishedWork\`. Using childLanes, React only goes down to the fibers that have work.`,
+          `HostRoot: \`root.render()\` wala element same hai (${processed} root updates) → \`bailoutOnAlreadyFinishedWork\`. childLanes dekh ke React neeche sirf un fibers tak jaayega jinpe kaam hai.`
+        )
+      );
       return bailoutOnAlreadyFinishedWork(current, workInProgress, renderLanes, true);
     }
     reconcileChildren(current, workInProgress, nextChildren, renderLanes);
-    traceBegin(workInProgress, 2, `HostRoot: update queue process hui → \`state.element\` = ${nextChildren ? `<${fnName(nextChildren.type)} />` : 'null'}. \`reconcileChildFibers\` ne uske liye child fiber banaya.`);
+    const rootEl = nextChildren ? `<${fnName(nextChildren.type)} />` : 'null';
+    traceBegin(
+      workInProgress,
+      2,
+      bi(
+        `HostRoot: update queue processed → \`state.element\` = ${rootEl}. \`reconcileChildFibers\` created a child fiber for it.`,
+        `HostRoot: update queue process hui → \`state.element\` = ${rootEl}. \`reconcileChildFibers\` ne uske liye child fiber banaya.`
+      )
+    );
     return workInProgress.child;
   }
   function processRootUpdateQueue(current, workInProgress, renderLanes) {
@@ -1852,8 +1930,11 @@ export function createReconciler(host, env) {
       workInProgress,
       3,
       isDirectTextChild
-        ? `Host component <${type}>: iska child sirf text hai (\`${String(nextProps.children).slice(0, 30)}\`), isliye React alag text fiber nahi banata — text \`children\` prop ki tarah set hoga (\`shouldSetTextContent\`).`
-        : `Host component <${type}>: \`props.children\` ko reconcile kiya.`
+        ? bi(
+            `Host component <${type}>: its only child is text (\`${String(nextProps.children).slice(0, 30)}\`), so React does not create a separate text fiber — the text is set like the \`children\` prop (\`shouldSetTextContent\`).`,
+            `Host component <${type}>: iska child sirf text hai (\`${String(nextProps.children).slice(0, 30)}\`), isliye React alag text fiber nahi banata — text \`children\` prop ki tarah set hoga (\`shouldSetTextContent\`).`
+          )
+        : bi(`Host component <${type}>: reconciled \`props.children\`.`, `Host component <${type}>: \`props.children\` ko reconcile kiya.`)
     );
     return workInProgress.child;
   }
@@ -1865,23 +1946,29 @@ export function createReconciler(host, env) {
     const oldProps = workInProgress.memoizedProps;
     const newValue = newProps.value;
     pushProvider(workInProgress, context, newValue);
-    let note = current === null ? 'mount: value stack pe push.' : '';
+    let note = current === null ? bi('mount: value pushed onto the stack.', 'mount: value stack pe push.') : '';
     if (oldProps !== null) {
       const oldValue = oldProps.value;
       if (is(oldValue, newValue)) {
         if (oldProps.children === newProps.children) {
-          traceBegin(workInProgress, 2, `${ctxName(context)}.Provider: value same (Object.is) aur children same → bailout.`);
+          traceBegin(workInProgress, 2, bi(`${ctxName(context)}.Provider: value same (Object.is) and children same → bailout.`, `${ctxName(context)}.Provider: value same (Object.is) aur children same → bailout.`));
           return bailoutOnAlreadyFinishedWork(current, workInProgress, renderLanes, true);
         }
-        note = 'value same hai (`Object.is`) → consumers ko propagate nahi kiya.';
+        note = bi('value is the same (`Object.is`) → not propagated to consumers.', 'value same hai (`Object.is`) → consumers ko propagate nahi kiya.');
       } else {
         const touched = propagateContextChange(workInProgress, context, renderLanes);
         workInProgress._ctxPropagated = touched.map((f) => f._pair);
-        note = `value **badal gayi** (${typeof newValue === 'object' && newValue !== null && typeof oldValue === 'object' && oldValue !== null ? 'naya object reference' : `${short(oldValue)} → ${short(newValue)}`}) → \`propagateContextChange\` ne subtree walk karke ${touched.length} consumer(s) (${touched.map((f) => fname(f)).join(', ') || '—'}) pe lanes mark ki — memo bhi inhe nahi rok sakta.`;
+        const objs = typeof newValue === 'object' && newValue !== null && typeof oldValue === 'object' && oldValue !== null;
+        const change = `${short(oldValue)} → ${short(newValue)}`;
+        const names = touched.map((f) => fname(f)).join(', ') || '—';
+        note = bi(
+          `value **changed** (${objs ? 'new object reference' : change}) → \`propagateContextChange\` walked the subtree and marked lanes on ${touched.length} consumer(s) (${names}) — not even memo can stop them.`,
+          `value **badal gayi** (${objs ? 'naya object reference' : change}) → \`propagateContextChange\` ne subtree walk karke ${touched.length} consumer(s) (${names}) pe lanes mark ki — memo bhi inhe nahi rok sakta.`
+        );
       }
     }
     reconcileChildren(current, workInProgress, newProps.children, renderLanes);
-    traceBegin(workInProgress, 2, `${ctxName(context)}.Provider: ${note}`);
+    traceBegin(workInProgress, 2, bcat(`${ctxName(context)}.Provider: `, note));
     return workInProgress.child;
   }
   function updateContextConsumer(current, workInProgress, renderLanes) {
@@ -1893,7 +1980,7 @@ export function createReconciler(host, env) {
     const newChildren = typeof render === 'function' ? render(newValue) : null;
     workInProgress.flags |= PerformedWork;
     reconcileChildren(current, workInProgress, newChildren, renderLanes);
-    traceBegin(workInProgress, 2, `${ctxName(context)}.Consumer: render-prop ko context value ke saath call kiya.`);
+    traceBegin(workInProgress, 2, bi(`${ctxName(context)}.Consumer: called the render prop with the context value.`, `${ctxName(context)}.Consumer: render-prop ko context value ke saath call kiya.`));
     return workInProgress.child;
   }
 
@@ -1922,7 +2009,14 @@ export function createReconciler(host, env) {
       child.return = workInProgress;
       child._line = workInProgress._line;
       workInProgress.child = child;
-      traceBegin(workInProgress, 2, `memo(${fnName(Component.type)}) with custom compare: ek **MemoComponent** fiber bana jiske neeche asli component ka fiber hai.`);
+      traceBegin(
+        workInProgress,
+        2,
+        bi(
+          `memo(${fnName(Component.type)}) with custom compare: a **MemoComponent** fiber was created, with the real component's fiber below it.`,
+          `memo(${fnName(Component.type)}) with custom compare: ek **MemoComponent** fiber bana jiske neeche asli component ka fiber hai.`
+        )
+      );
       return child;
     }
     const currentChild = current.child;
@@ -1940,7 +2034,7 @@ export function createReconciler(host, env) {
     newChild.ref = workInProgress.ref;
     newChild.return = workInProgress;
     workInProgress.child = newChild;
-    traceBegin(workInProgress, 2, `memo compare **fail** hua (props badle) → inner component render hoga.`);
+    traceBegin(workInProgress, 2, bi('memo compare **failed** (props changed) → the inner component will render.', 'memo compare **fail** hua (props badle) → inner component render hoga.'));
     return newChild;
   }
   function updateSimpleMemoComponent(current, workInProgress, Component, nextProps, renderLanes) {
@@ -1992,14 +2086,29 @@ export function createReconciler(host, env) {
         workInProgress.child = primaryChildFragment;
         primaryChildFragment.memoizedState = { baseLanes: renderLanes };
         workInProgress.memoizedState = SUSPENDED_MARKER;
-        traceBegin(workInProgress, 1, 'Suspense (dobara, `DidCapture` ke saath): primary children ek **hidden Offscreen** fiber mein rakhe (abhi render nahi), aur **fallback** Fragment render hoga.', 'warn');
+        traceBegin(
+          workInProgress,
+          1,
+          bi(
+            'Suspense (again, with `DidCapture`): the primary children are kept in a **hidden Offscreen** fiber (not rendered now), and the **fallback** Fragment will render.',
+            'Suspense (dobara, `DidCapture` ke saath): primary children ek **hidden Offscreen** fiber mein rakhe (abhi render nahi), aur **fallback** Fragment render hoga.'
+          ),
+          'warn'
+        );
         return fallbackFragment;
       }
       const primaryChildFragment = createFiberFromOffscreen({ mode: 'visible', children: primaryChildren }, renderLanes);
       primaryChildFragment.return = workInProgress;
       workInProgress.child = primaryChildFragment;
       workInProgress.memoizedState = null;
-      traceBegin(workInProgress, 2, 'Suspense mount: primary children ek **Offscreen (visible)** fiber ke andar render honge. Agar koi suspend kare to React wapas yahin aayega.');
+      traceBegin(
+        workInProgress,
+        2,
+        bi(
+          'Suspense mount: the primary children render inside an **Offscreen (visible)** fiber. If something suspends, React comes back here.',
+          'Suspense mount: primary children ek **Offscreen (visible)** fiber ke andar render honge. Agar koi suspend kare to React wapas yahin aayega.'
+        )
+      );
       return primaryChildFragment;
     }
     const currentPrimaryChildFragment = current.child;
@@ -2019,7 +2128,15 @@ export function createReconciler(host, env) {
       primaryChildFragment.memoizedState = { baseLanes: renderLanes };
       workInProgress.child = primaryChildFragment;
       workInProgress.memoizedState = SUSPENDED_MARKER;
-      traceBegin(workInProgress, 1, `Suspense update → **fallback**: existing content wala Offscreen **hidden** mode mein gaya (DOM nodes \`display:none\` honge, state preserve rahegi), fallback ${currentFallbackChildFragment ? 'update' : 'naya mount'} hoga.`, 'warn');
+      traceBegin(
+        workInProgress,
+        1,
+        bi(
+          `Suspense update → **fallback**: the Offscreen with the existing content switches to **hidden** mode (DOM nodes get \`display:none\`, state is preserved), the fallback ${currentFallbackChildFragment ? 'updates' : 'mounts fresh'}.`,
+          `Suspense update → **fallback**: existing content wala Offscreen **hidden** mode mein gaya (DOM nodes \`display:none\` honge, state preserve rahegi), fallback ${currentFallbackChildFragment ? 'update' : 'naya mount'} hoga.`
+        ),
+        'warn'
+      );
       return fallbackChildFragment;
     }
     const primaryChildFragment = createWorkInProgress(currentPrimaryChildFragment, { mode: 'visible', children: primaryChildren });
@@ -2038,7 +2155,10 @@ export function createReconciler(host, env) {
       workInProgress,
       current.memoizedState !== null ? 1 : 2,
       current.memoizedState !== null
-        ? 'Suspense retry: is baar primary children try honge (Offscreen **visible**). Agar data ready hai to fallback fragment **delete** hoga.'
+        ? bi(
+            'Suspense retry: this time the primary children are tried (Offscreen **visible**). If the data is ready, the fallback fragment gets **deleted**.',
+            'Suspense retry: is baar primary children try honge (Offscreen **visible**). Agar data ready hai to fallback fragment **delete** hoga.'
+          )
         : 'Suspense: primary content visible — normal update.'
     );
     return primaryChildFragment;
@@ -2049,7 +2169,11 @@ export function createReconciler(host, env) {
       // mini-React: hidden trees are NOT pre-rendered at OffscreenLane (React 19 does "prerendering").
       workInProgress.memoizedState = { baseLanes: renderLanes };
       workInProgress.childLanes = current ? current.childLanes : NoLanes;
-      traceBegin(workInProgress, 3, 'Offscreen (hidden): children render skip — existing fibers waise hi rakhe (state preserve).');
+      traceBegin(
+        workInProgress,
+        3,
+        bi('Offscreen (hidden): children rendering skipped — the existing fibers are kept as they are (state preserved).', 'Offscreen (hidden): children render skip — existing fibers waise hi rakhe (state preserve).')
+      );
       return null;
     }
     workInProgress.memoizedState = null;
@@ -2103,8 +2227,14 @@ export function createReconciler(host, env) {
           numberOfReRenders += 1;
           if (want(2))
             step(2, 'rerender', {
-              title: `Render-phase update → ${fname(workInProgress)} ko turant dobara call (re-render #${numberOfReRenders})`,
-              text: `Render ke dauraan isi component ne apna setState call kiya. React commit nahi karta — wahi component **turant dobara** call hota hai (\`HooksDispatcherOnRerender\`). ${RE_RENDER_LIMIT} baar se zyada hua to "Too many re-renders" error.`,
+              title: bi(
+                `Render-phase update → ${fname(workInProgress)} is called again right away (re-render #${numberOfReRenders})`,
+                `Render-phase update → ${fname(workInProgress)} ko turant dobara call (re-render #${numberOfReRenders})`
+              ),
+              text: bi(
+                `This component called its own setState during render. React does not commit — the same component is **called again immediately** (\`HooksDispatcherOnRerender\`). More than ${RE_RENDER_LIMIT} times → "Too many re-renders" error.`,
+                `Render ke dauraan isi component ne apna setState call kiya. React commit nahi karta — wahi component **turant dobara** call hota hai (\`HooksDispatcherOnRerender\`). ${RE_RENDER_LIMIT} baar se zyada hua to "Too many re-renders" error.`
+              ),
               kind: 'warn',
               fiber: workInProgress,
               line: env.line(),
@@ -2184,8 +2314,11 @@ export function createReconciler(host, env) {
     );
     if (want(1))
       step(1, 'hook-order', {
-        title: `Rules of Hooks toota: ${componentName} mein hooks ka order badal gaya`,
-        text: `Pichle render mein hook #${hookTypesUpdateIndexDev + 1} **${hookTypesDev[hookTypesUpdateIndexDev] ?? '(koi nahi)'}** tha, is baar **${currentHookName}** call hua. React hooks ko **naam se nahi, order (linked list position) se** pehchanta hai — \`updateWorkInProgressHook\` bas \`currentHook.next\` uthata hai. Ab galat hook ka state galat jagah milega (ya crash).`,
+        title: bi(`Rules of Hooks broken: the hook order changed in ${componentName}`, `Rules of Hooks toota: ${componentName} mein hooks ka order badal gaya`),
+        text: bi(
+          `In the previous render hook #${hookTypesUpdateIndexDev + 1} was **${hookTypesDev[hookTypesUpdateIndexDev] ?? '(none)'}**, this time **${currentHookName}** was called. React identifies hooks **not by name but by order (position in the linked list)** — \`updateWorkInProgressHook\` just takes \`currentHook.next\`. Now a hook gets the wrong hook's state (or it crashes).`,
+          `Pichle render mein hook #${hookTypesUpdateIndexDev + 1} **${hookTypesDev[hookTypesUpdateIndexDev] ?? '(koi nahi)'}** tha, is baar **${currentHookName}** call hua. React hooks ko **naam se nahi, order (linked list position) se** pehchanta hai — \`updateWorkInProgressHook\` bas \`currentHook.next\` uthata hai. Ab galat hook ka state galat jagah milega (ya crash).`
+        ),
         kind: 'err',
         fiber: currentlyRenderingFiber,
         line: env.line(),
@@ -2353,14 +2486,23 @@ export function createReconciler(host, env) {
   }
 
   function traceHookQueue(hook, kind, prevState, processed) {
-    const lines = processed.map((p) =>
-      p.skipped
-        ? `• ${actionText(p.action)} [${laneName(p.lane)}] → **skip** (is render ki lanes mein nahi) — baseQueue mein rakha`
-        : `• ${actionText(p.action)} [${laneName(p.lane)}]: ${short(p.before)} → **${short(p.after)}**${p.eager ? ' (eagerState reuse)' : ''}`
-    );
+    const lines = (en) =>
+      processed
+        .map((p) =>
+          p.skipped
+            ? en
+              ? `• ${actionText(p.action)} [${laneName(p.lane)}] → **skip** (not in this render's lanes) — kept in baseQueue`
+              : `• ${actionText(p.action)} [${laneName(p.lane)}] → **skip** (is render ki lanes mein nahi) — baseQueue mein rakha`
+            : `• ${actionText(p.action)} [${laneName(p.lane)}]: ${short(p.before)} → **${short(p.after)}**${p.eager ? ' (eagerState reuse)' : ''}`
+        )
+        .join('\n');
+    const states = `(${short(prevState)} → ${short(hook.memoizedState)})`;
     step(2, 'hook', {
-      title: `${kind} #${hookIndexOf(hook)} — update queue process (${short(prevState)} → ${short(hook.memoizedState)})`,
-      text: `\`updateReducer\`: circular \`queue.pending\` list ko baseQueue se jod ke **ek-ek update** \`baseState\` pe lagaya:\n${lines.join('\n')}${hook.baseQueue ? '\nKuch updates skip hue → `baseState` / `baseQueue` save hue taaki baad mein **rebase** ho sake (order preserve).' : ''}`,
+      title: bi(`${kind} #${hookIndexOf(hook)} — update queue processed ${states}`, `${kind} #${hookIndexOf(hook)} — update queue process ${states}`),
+      text: bi(
+        `\`updateReducer\`: joined the circular \`queue.pending\` list onto the baseQueue and applied the updates **one by one** to \`baseState\`:\n${lines(true)}${hook.baseQueue ? '\nSome updates were skipped → `baseState` / `baseQueue` are saved so they can be **rebased** later (order preserved).' : ''}`,
+        `\`updateReducer\`: circular \`queue.pending\` list ko baseQueue se jod ke **ek-ek update** \`baseState\` pe lagaya:\n${lines(false)}${hook.baseQueue ? '\nKuch updates skip hue → `baseState` / `baseQueue` save hue taaki baad mein **rebase** ho sake (order preserve).' : ''}`
+      ),
       kind: 'react',
       fiber: currentlyRenderingFiber,
       line: hook._line,
@@ -2473,17 +2615,33 @@ export function createReconciler(host, env) {
     let title;
     let text;
     if (mode === 'eager-bailout') {
-      title = `${setter}(${act}) on <${name}> → eager bailout (koi render nahi)`;
-      text = `Fiber pe koi pending kaam nahi tha, isliye React ne **eagerly** naya state calculate kiya: \`${short(update.eagerState)}\` — ye purane state ke **barabar (Object.is)** hai. Isliye render schedule hi nahi hua (\`enqueueConcurrentHookUpdateAndEagerlyBailout\`). Update queue mein NoLane ke saath rakha gaya, bas rebase ke liye.\nLane: ${laneReason(origLane)}`;
+      title = bi(`${setter}(${act}) on <${name}> → eager bailout (no render)`, `${setter}(${act}) on <${name}> → eager bailout (koi render nahi)`);
+      const eager = short(update.eagerState);
+      const reason = laneReason(origLane);
+      text = both((l) =>
+        l === 'hi'
+          ? `Fiber pe koi pending kaam nahi tha, isliye React ne **eagerly** naya state calculate kiya: \`${eager}\` — ye purane state ke **barabar (Object.is)** hai. Isliye render schedule hi nahi hua (\`enqueueConcurrentHookUpdateAndEagerlyBailout\`). Update queue mein NoLane ke saath rakha gaya, bas rebase ke liye.\nLane: ${pick(reason, l)}`
+          : `The fiber had no pending work, so React computed the new state **eagerly**: \`${eager}\` — it is **equal (Object.is)** to the old state. So no render was scheduled at all (\`enqueueConcurrentHookUpdateAndEagerlyBailout\`). The update is kept in the queue with NoLane, only for rebasing.\nLane: ${pick(reason, l)}`
+      );
     } else if (mode === 'render-phase') {
-      title = `${setter}(${act}) RENDER ke dauraan on <${name}>`;
-      text = 'Ye update render phase ke beech mein hua (component body ke andar). React ise **render-phase update** maanta hai: queue mein daala aur component ko turant dobara call karega. Har render pe aisa hua to infinite loop → "Too many re-renders".';
+      title = bi(`${setter}(${act}) DURING RENDER on <${name}>`, `${setter}(${act}) RENDER ke dauraan on <${name}>`);
+      text = bi(
+        'This update happened in the middle of the render phase (inside the component body). React treats it as a **render-phase update**: it is queued and the component is called again right away. If this happens on every render → infinite loop → "Too many re-renders".',
+        'Ye update render phase ke beech mein hua (component body ke andar). React ise **render-phase update** maanta hai: queue mein daala aur component ko turant dobara call karega. Har render pe aisa hua to infinite loop → "Too many re-renders".'
+      );
     } else {
       title = `${setter}(${act}) on <${name}> → update queue (${laneName(update.lane)})`;
-      text =
-        `\`dispatchSetState\` ne ek **update object** \`{ lane: ${laneName(update.lane)}, action: ${act} }\` banaya aur hook ki ${mode === 'interleaved' ? '**interleaved** queue (render chal raha hai, isliye abhi in-progress render ko nahi chhuega)' : '**circular `queue.pending` list**'} mein jod diya. ` +
-        `\`markUpdateLaneFromFiberToRoot\`: fiber pe \`lanes\` aur upar ke parents pe \`childLanes\` mark hue. **Abhi render nahi hua** — ye batch hoga.\nLane: ${laneReason(update.lane)}`;
-      if (update.hasEagerState) text += `\n(Eager state = ${short(update.eagerState)} — purane se alag hai, isliye render chahiye.)`;
+      const reason = laneReason(update.lane);
+      const eager = update.hasEagerState ? short(update.eagerState) : null;
+      text = both((l) =>
+        l === 'hi'
+          ? `\`dispatchSetState\` ne ek **update object** \`{ lane: ${laneName(update.lane)}, action: ${act} }\` banaya aur hook ki ${mode === 'interleaved' ? '**interleaved** queue (render chal raha hai, isliye abhi in-progress render ko nahi chhuega)' : '**circular `queue.pending` list**'} mein jod diya. ` +
+            `\`markUpdateLaneFromFiberToRoot\`: fiber pe \`lanes\` aur upar ke parents pe \`childLanes\` mark hue. **Abhi render nahi hua** — ye batch hoga.\nLane: ${pick(reason, l)}` +
+            (eager !== null ? `\n(Eager state = ${eager} — purane se alag hai, isliye render chahiye.)` : '')
+          : `\`dispatchSetState\` created an **update object** \`{ lane: ${laneName(update.lane)}, action: ${act} }\` and appended it to the hook's ${mode === 'interleaved' ? '**interleaved** queue (a render is in progress, so it will not touch the in-progress render)' : '**circular `queue.pending` list**'}. ` +
+            `\`markUpdateLaneFromFiberToRoot\`: \`lanes\` is marked on the fiber and \`childLanes\` on its parents. **No render yet** — this will be batched.\nLane: ${pick(reason, l)}` +
+            (eager !== null ? `\n(Eager state = ${eager} — different from the old one, so a render is needed.)` : '')
+      );
     }
     step(1, 'dispatch', { title, text, kind: mode === 'eager-bailout' ? 'ok' : 'react', fiber, line: update._line, updateId: update._id });
   }
@@ -2626,8 +2784,11 @@ export function createReconciler(host, env) {
     setCurrentUpdatePriority(higherEventPriority(previousPriority, ContinuousEventPriority));
     if (want(1))
       step(1, 'transition', {
-        title: 'startTransition() — pehle urgent `isPending = true`, phir transition',
-        text: 'useTransition ka `startTransition`: (1) **urgent** lane pe `setPending(true)` (taaki spinner turant dikhe), (2) `ReactCurrentBatchConfig.transition` set karke `setPending(false)` + tumhara callback — inke andar ke saare setState **TransitionLane** pe jaayenge.',
+        title: bi('startTransition() — first urgent `isPending = true`, then the transition', 'startTransition() — pehle urgent `isPending = true`, phir transition'),
+        text: bi(
+          "useTransition's `startTransition`: (1) `setPending(true)` on an **urgent** lane (so a spinner can show right away), (2) sets `ReactCurrentBatchConfig.transition`, then `setPending(false)` + your callback — every setState inside them goes to a **TransitionLane**.",
+          'useTransition ka `startTransition`: (1) **urgent** lane pe `setPending(true)` (taaki spinner turant dikhe), (2) `ReactCurrentBatchConfig.transition` set karke `setPending(false)` + tumhara callback — inke andar ke saare setState **TransitionLane** pe jaayenge.'
+        ),
         kind: 'react',
         line: env.line(),
       });
@@ -2645,7 +2806,7 @@ export function createReconciler(host, env) {
   function startTransition(scope) {
     const prevTransition = currentTransition;
     currentTransition = {};
-    if (want(1)) step(1, 'transition', { title: 'startTransition(callback)', text: 'Callback ke andar ke saare state updates **TransitionLane** pe jaayenge — non-urgent, interruptible, time-sliced.', kind: 'react', line: env.line() });
+    if (want(1)) step(1, 'transition', { title: 'startTransition(callback)', text: bi('Every state update inside the callback goes to a **TransitionLane** — non-urgent, interruptible, time-sliced.', 'Callback ke andar ke saare state updates **TransitionLane** pe jaayenge — non-urgent, interruptible, time-sliced.'), kind: 'react', line: env.line() });
     try {
       scope();
     } finally {
@@ -2684,8 +2845,14 @@ export function createReconciler(host, env) {
         renderHookLog.push({ kind: 'useDeferredValue', op: 'defer', value: prevValue, latest: value, lane: deferredLane, line: hook._line });
         if (want(1))
           step(1, 'deferred', {
-            title: `useDeferredValue: abhi purani value (${short(prevValue)}), naya render ${laneName(deferredLane)} pe`,
-            text: `Ye **urgent** render hai, isliye \`useDeferredValue\` turant purani value return karta hai (\`${short(prevValue)}\`) taaki input fast rahe. Nayi value (\`${short(value)}\`) ke liye React ne fiber pe ek **${laneName(deferredLane)}** schedule kiya — background mein, interruptible.`,
+            title: bi(
+              `useDeferredValue: old value for now (${short(prevValue)}), new render on ${laneName(deferredLane)}`,
+              `useDeferredValue: abhi purani value (${short(prevValue)}), naya render ${laneName(deferredLane)} pe`
+            ),
+            text: bi(
+              `This is an **urgent** render, so \`useDeferredValue\` immediately returns the old value (\`${short(prevValue)}\`) to keep the input fast. For the new value (\`${short(value)}\`) React scheduled a **${laneName(deferredLane)}** on the fiber — in the background, interruptible.`,
+              `Ye **urgent** render hai, isliye \`useDeferredValue\` turant purani value return karta hai (\`${short(prevValue)}\`) taaki input fast rahe. Nayi value (\`${short(value)}\`) ke liye React ne fiber pe ek **${laneName(deferredLane)}** schedule kiya — background mein, interruptible.`
+            ),
             kind: 'react',
             fiber: currentlyRenderingFiber,
             line: hook._line,
@@ -2856,7 +3023,15 @@ export function createReconciler(host, env) {
     if (want(2))
       step(2, 'call', {
         title: `beginWork(${label(workInProgress)}) → ${fname(workInProgress)}() call`,
-        text: `${current === null ? '**Mount**: pehli baar render — hooks naye bananege (`HooksDispatcherOnMount`).' : `**Update** render — hooks current fiber ki linked list se clone/process honge (\`HooksDispatcherOnUpdate\`). Wajah: ${reasonText(pre)}.`}`,
+        text: both((l) =>
+          l === 'hi'
+            ? current === null
+              ? '**Mount**: pehli baar render — hooks naye banenge (`HooksDispatcherOnMount`).'
+              : `**Update** render — hooks current fiber ki linked list se clone/process honge (\`HooksDispatcherOnUpdate\`). Wajah: ${reasonText(pre, l)}.`
+            : current === null
+              ? '**Mount**: first render — hooks are created fresh (`HooksDispatcherOnMount`).'
+              : `**Update** render — hooks are cloned/processed from the current fiber's linked list (\`HooksDispatcherOnUpdate\`). Reason: ${reasonText(pre, l)}.`
+        ),
         kind: 'react',
         fiber: workInProgress,
         line: componentLine(workInProgress),
@@ -2877,8 +3052,11 @@ export function createReconciler(host, env) {
       T.componentRendered?.(workInProgress, { reasons: pre, bailedOut: true, hookLog, renderPass: renderAttempt, self: now() - renderT0 });
       if (want(2))
         step(2, 'bailout', {
-          title: `${fname(workInProgress)}() chala, lekin state same nikli → bailout`,
-          text: 'Component function call hua (isliye console.log dikhega), lekin naya state purane ke barabar nikla aur props/context nahi badle (`didReceiveUpdate = false`). React **children ko render nahi karega** (`bailoutOnAlreadyFinishedWork`) aur ye render commit mein kuch nahi badlega. Ye wahi case hai jab React docs kehte hain "React may still need to call your component before bailing out".',
+          title: bi(`${fname(workInProgress)}() ran, but the state came out the same → bailout`, `${fname(workInProgress)}() chala, lekin state same nikli → bailout`),
+          text: bi(
+            'The component function was called (so its console.log shows up), but the new state equals the old one and props/context did not change (`didReceiveUpdate = false`). React **will not render the children** (`bailoutOnAlreadyFinishedWork`) and this render changes nothing in the commit. This is exactly the case where the React docs say "React may still need to call your component before bailing out".',
+            'Component function call hua (isliye console.log dikhega), lekin naya state purane ke barabar nikla aur props/context nahi badle (`didReceiveUpdate = false`). React **children ko render nahi karega** (`bailoutOnAlreadyFinishedWork`) aur ye render commit mein kuch nahi badlega. Ye wahi case hai jab React docs kehte hain "React may still need to call your component before bailing out".'
+          ),
           kind: 'ok',
           fiber: workInProgress,
           line: componentLine(workInProgress),
@@ -2945,22 +3123,26 @@ export function createReconciler(host, env) {
     return reasons;
   }
 
-  function reasonText(reasons) {
+  /** "why did this render" as text, in language l ('en' | 'hi') — callers wrap it with both((l) => …) */
+  function reasonText(reasons, l) {
+    const en = l !== 'hi';
     return reasons
       .map((r) => {
         switch (r.kind) {
           case 'mount':
-            return 'pehla mount';
+            return en ? 'first mount' : 'pehla mount';
           case 'state':
-            return r.hooks.length ? `apna state update (${r.hooks.map((h) => `hook #${h.i} ${h.kind}`).join(', ')})` : 'is fiber pe scheduled update';
+            return r.hooks.length
+              ? `${en ? 'own state update' : 'apna state update'} (${r.hooks.map((h) => `hook #${h.i} ${h.kind}`).join(', ')})`
+              : en ? 'update scheduled on this fiber' : 'is fiber pe scheduled update';
           case 'context':
-            return `context **${r.name}** ki value badli`;
+            return en ? `value of context **${r.name}** changed` : `context **${r.name}** ki value badli`;
           case 'props':
-            return `props badle: ${r.changed.map((c) => `\`${c.key}\`${c.same ? ' (same content, naya reference)' : ''}`).join(', ')}`;
+            return `${en ? 'props changed' : 'props badle'}: ${r.changed.map((c) => `\`${c.key}\`${c.same ? (en ? ' (same content, new reference)' : ' (same content, naya reference)') : ''}`).join(', ')}`;
           case 'parent':
-            return 'parent re-render hua (naya props object, values same)';
+            return en ? 'parent re-rendered (new props object, same values)' : 'parent re-render hua (naya props object, values same)';
           case 'memo-passed':
-            return 'memo compare pass hua, par khud ka update pending hai';
+            return en ? 'memo compare passed, but it has its own pending update' : 'memo compare pass hua, par khud ka update pending hai';
           default:
             return 'unknown';
         }
@@ -2970,49 +3152,69 @@ export function createReconciler(host, env) {
   function traceComponentReturned(wip, nextChildren, hookLog) {
     const rec = wip._reconcile?.log || [];
     const sum = summarizeReconcile(rec, wip._reconcile?.mount);
-    const hooksTxt = hookLog
-      .filter((h) => h.kind !== 'useContext' || true)
-      .map((h, i) => hookLogLine(h, i))
-      .filter(Boolean)
-      .join('\n');
+    const hooksTxt = (l) =>
+      hookLog
+        .map((h, i) => hookLogLine(h, i, l))
+        .filter(Boolean)
+        .join('\n');
     step(2, 'returned', {
-      title: `${fname(wip)}() ne return kiya → reconcileChildFibers`,
-      text: `${hooksTxt ? `Hooks:\n${hooksTxt}\n` : ''}Return value (React elements) ko current children se compare kiya: ${sum}`,
+      title: bi(`${fname(wip)}() returned → reconcileChildFibers`, `${fname(wip)}() ne return kiya → reconcileChildFibers`),
+      text: both((l) => {
+        const hk = hooksTxt(l);
+        return l === 'hi'
+          ? `${hk ? `Hooks:\n${hk}\n` : ''}Return value (React elements) ko current children se compare kiya: ${pick(sum, l)}`
+          : `${hk ? `Hooks:\n${hk}\n` : ''}Compared the return value (React elements) with the current children: ${pick(sum, l)}`;
+      }),
       kind: 'react',
       fiber: wip,
       line: componentLine(wip),
     });
   }
-  function hookLogLine(h, i) {
+  /** one "Hooks:" line of the component-returned step, in language l */
+  function hookLogLine(h, i, l) {
+    const en = l !== 'hi';
     const n = `#${i + 1} ${h.kind}`;
     switch (h.kind) {
       case 'useState':
       case 'useReducer':
       case 'useTransition':
         if (h.op === 'mount') return `• ${n}: initial = ${short(h.value)}`;
-        if (h.processed?.length) return `• ${n}: ${h.processed.length} update(s) process → ${short(h.value)}`;
-        return `• ${n}: koi update nahi → ${short(h.value)}`;
+        if (h.processed?.length) return `• ${n}: ${h.processed.length} update(s) ${en ? 'processed' : 'process'} → ${short(h.value)}`;
+        return `• ${n}: ${en ? 'no update' : 'koi update nahi'} → ${short(h.value)}`;
       case 'useEffect':
       case 'useLayoutEffect':
-        if (h.op === 'mount') return `• ${n}: mount → effect chalega (HookHasEffect)`;
-        if (!h.willRun) return `• ${n}: deps same → is commit mein **nahi** chalega`;
-        if (h.noDeps) return `• ${n}: deps array nahi → **har render ke baad** chalega`;
-        return `• ${n}: deps badle (${(h.depsChanged || []).map((d) => `[${d.i}] ${short(d.from)} → ${short(d.to)}${d.sameShape ? ' (same content, naya reference!)' : ''}`).join(', ')}) → cleanup + setup chalega`;
+        if (h.op === 'mount') return en ? `• ${n}: mount → effect will run (HookHasEffect)` : `• ${n}: mount → effect chalega (HookHasEffect)`;
+        if (!h.willRun) return en ? `• ${n}: deps same → will **not** run in this commit` : `• ${n}: deps same → is commit mein **nahi** chalega`;
+        if (h.noDeps) return en ? `• ${n}: no deps array → runs **after every render**` : `• ${n}: deps array nahi → **har render ke baad** chalega`;
+        {
+          const changed = (h.depsChanged || []).map((d) => `[${d.i}] ${short(d.from)} → ${short(d.to)}${d.sameShape ? (en ? ' (same content, new reference!)' : ' (same content, naya reference!)') : ''}`).join(', ');
+          return en ? `• ${n}: deps changed (${changed}) → cleanup + setup will run` : `• ${n}: deps badle (${changed}) → cleanup + setup chalega`;
+        }
       case 'useMemo':
       case 'useCallback':
-        return `• ${n}: ${h.computed ? (h.op === 'mount' ? 'pehli baar compute' : `deps badle → **recompute** (naya reference)`) : 'deps same → cached value return (same reference ✓)'}`;
+        return en
+          ? `• ${n}: ${h.computed ? (h.op === 'mount' ? 'computed for the first time' : `deps changed → **recompute** (new reference)`) : 'deps same → returns the cached value (same reference ✓)'}`
+          : `• ${n}: ${h.computed ? (h.op === 'mount' ? 'pehli baar compute' : `deps badle → **recompute** (naya reference)`) : 'deps same → cached value return (same reference ✓)'}`;
       case 'useRef':
-        return `• ${n}: same ref object (\`.current\` render se independent)`;
+        return en ? `• ${n}: same ref object (\`.current\` is independent of rendering)` : `• ${n}: same ref object (\`.current\` render se independent)`;
       case 'useContext':
         return `• ${n}(${h.ctx}): value = ${short(h.value)}`;
       case 'useDeferredValue':
-        return `• ${n}: ${h.op === 'defer' ? `purani value ${short(h.value)} (nayi ${short(h.latest)} baad mein)` : `value = ${short(h.value)}`}`;
+        return `• ${n}: ${h.op === 'defer' ? (en ? `old value ${short(h.value)} (new ${short(h.latest)} later)` : `purani value ${short(h.value)} (nayi ${short(h.latest)} baad mein)`) : `value = ${short(h.value)}`}`;
       default:
         return null;
     }
   }
+  /** what reconcileChildFibers decided for a fiber's children → bi text */
   function summarizeReconcile(rec, mount) {
-    if (mount) return 'pehli baar mount — saare children **naye fibers** (mountChildFibers: side effects track nahi hote, sirf top fiber pe Placement).';
+    return both((l) => summarizeReconcileIn(rec, mount, l));
+  }
+  function summarizeReconcileIn(rec, mount, l) {
+    const en = l !== 'hi';
+    if (mount)
+      return en
+        ? 'first mount — all children are **new fibers** (mountChildFibers: side effects are not tracked, only the top fiber gets Placement).'
+        : 'pehli baar mount — saare children **naye fibers** (mountChildFibers: side effects track nahi hote, sirf top fiber pe Placement).';
     const by = (k) => rec.filter((r) => r.kind === k);
     const parts = [];
     const keep = by('keep');
@@ -3022,10 +3224,15 @@ export function createReconciler(host, env) {
     const tc = by('type-change');
     if (keep.length) parts.push(`${keep.length} fiber reuse (useFiber → alternate)`);
     if (mov.length) parts.push(`**${mov.length} move** (${mov.map((m) => `${m.name}${m.key != null ? ` key=${m.key}` : ''}: oldIndex ${m.oldIndex} < lastPlacedIndex ${m.lastPlacedIndex} → Placement`).join('; ')})`);
-    if (ins.length) parts.push(`**${ins.length} naye** (${ins.map((m) => m.name).join(', ')}) → Placement`);
-    if (del.length) parts.push(`**${del.length} delete** (${del.map((m) => m.name).join(', ')}) → parent pe ChildDeletion`);
-    if (tc.length) parts.push(`type badla: ${tc.map((t) => `${t.from} → ${t.to}`).join(', ')} → purana subtree **unmount**, naya mount (state lost!)`);
-    return parts.length ? parts.join('; ') + '.' : 'koi child nahi.';
+    if (ins.length) parts.push(`**${ins.length} ${en ? 'new' : 'naye'}** (${ins.map((m) => m.name).join(', ')}) → Placement`);
+    if (del.length) parts.push(`**${del.length} delete** (${del.map((m) => m.name).join(', ')}) → ${en ? 'ChildDeletion on the parent' : 'parent pe ChildDeletion'}`);
+    if (tc.length)
+      parts.push(
+        en
+          ? `type changed: ${tc.map((t) => `${t.from} → ${t.to}`).join(', ')} → old subtree **unmounts**, new one mounts (state lost!)`
+          : `type badla: ${tc.map((t) => `${t.from} → ${t.to}`).join(', ')} → purana subtree **unmount**, naya mount (state lost!)`
+      );
+    return parts.length ? parts.join('; ') + '.' : en ? 'no children.' : 'koi child nahi.';
   }
 
   function traceBegin(wip, lvl, text, kind = 'react') {
@@ -3034,7 +3241,7 @@ export function createReconciler(host, env) {
     const sum = rec ? summarizeReconcile(rec.log, rec.mount) : '';
     step(lvl, 'begin', {
       title: `beginWork(${label(wip)})`,
-      text: text + (rec && lvl <= 2 && wip.tag !== HostRoot ? `\nChildren: ${sum}` : ''),
+      text: bcat(text, rec && lvl <= 2 && wip.tag !== HostRoot ? ['\nChildren: ', sum] : ''),
       kind,
       fiber: wip,
       line: wip._line,
@@ -3044,10 +3251,14 @@ export function createReconciler(host, env) {
     T.componentBailout?.(wip, wip._why);
     const lvl = isComponentFiber(wip) || wip.tag === ContextProvider ? 2 : 3;
     if (!want(lvl)) return;
-    const why = wip._why?.kind === 'bailout-memo' ? `**memo**: props shallow-equal hain${wip._why.custom ? ' (custom compare true)' : ''}` : 'props same object (`oldProps === newProps`) aur koi update/context change nahi';
+    const memo = wip._why?.kind === 'bailout-memo';
+    const custom = wip._why?.custom ? ' (custom compare true)' : '';
     step(lvl, 'bailout', {
-      title: `bailout: ${label(wip)} ${skipSubtree ? '+ poora subtree SKIP' : '(children check honge)'}`,
-      text: `${why} → component **call nahi hua**. ${skipSubtree ? '`childLanes` mein bhi kuch nahi, isliye React is poore subtree ko skip karke current fibers reuse karta hai.' : '`childLanes` batati hain ki neeche kisi fiber pe kaam hai → children clone (`cloneChildFibers`) karke neeche jaayenge.'}`,
+      title: bi(`bailout: ${label(wip)} ${skipSubtree ? '+ whole subtree SKIPPED' : '(children will be checked)'}`, `bailout: ${label(wip)} ${skipSubtree ? '+ poora subtree SKIP' : '(children check honge)'}`),
+      text: bi(
+        `${memo ? `**memo**: props are shallow-equal${custom}` : 'props are the same object (`oldProps === newProps`) and there is no update/context change'} → the component was **not called**. ${skipSubtree ? '`childLanes` is empty too, so React skips this whole subtree and reuses the current fibers.' : '`childLanes` says some fiber below has work → React clones the children (`cloneChildFibers`) and goes down.'}`,
+        `${memo ? `**memo**: props shallow-equal hain${custom}` : 'props same object (`oldProps === newProps`) aur koi update/context change nahi'} → component **call nahi hua**. ${skipSubtree ? '`childLanes` mein bhi kuch nahi, isliye React is poore subtree ko skip karke current fibers reuse karta hai.' : '`childLanes` batati hain ki neeche kisi fiber pe kaam hai → children clone (`cloneChildFibers`) karke neeche jaayenge.'}`
+      ),
       kind: 'ok',
       fiber: wip,
       line: wip._line,
@@ -3157,11 +3368,18 @@ export function createReconciler(host, env) {
       case MemoComponent:
       case LazyComponent:
         bubbleProperties(workInProgress);
-        traceComplete(workInProgress, 3, 'Function/Fragment fiber: khud ka koi DOM kaam nahi — sirf children ke `flags` → `subtreeFlags` aur `lanes` → `childLanes` bubble up (`bubbleProperties`).');
+        traceComplete(
+          workInProgress,
+          3,
+          bi(
+            "Function/Fragment fiber: no DOM work of its own — it only bubbles up the children's `flags` → `subtreeFlags` and `lanes` → `childLanes` (`bubbleProperties`).",
+            'Function/Fragment fiber: khud ka koi DOM kaam nahi — sirf children ke `flags` → `subtreeFlags` aur `lanes` → `childLanes` bubble up (`bubbleProperties`).'
+          )
+        );
         return null;
       case HostRoot:
         bubbleProperties(workInProgress);
-        traceComplete(workInProgress, 2, 'HostRoot complete → poora tree ready.');
+        traceComplete(workInProgress, 2, bi('HostRoot complete → the whole tree is ready.', 'HostRoot complete → poora tree ready.'));
         return null;
       case HostComponent: {
         const type = workInProgress.type;
@@ -3180,8 +3398,14 @@ export function createReconciler(host, env) {
             workInProgress,
             3,
             payload
-              ? `<${type}> ke props diff kiye (\`diffProperties\`) → **updatePayload** = [${payloadText(payload)}] → \`Update\` flag. DOM abhi bhi nahi badla — commit mein lagega.`
-              : `<${type}>: props ${oldProps === newProps ? 'same object' : 'diff kiye, koi DOM change nahi'} → koi Update flag nahi.`
+              ? bi(
+                  `Diffed the props of <${type}> (\`diffProperties\`) → **updatePayload** = [${payloadText(payload, 'en')}] → \`Update\` flag. The DOM has still not changed — it is applied in the commit.`,
+                  `<${type}> ke props diff kiye (\`diffProperties\`) → **updatePayload** = [${payloadText(payload, 'hi')}] → \`Update\` flag. DOM abhi bhi nahi badla — commit mein lagega.`
+                )
+              : bi(
+                  `<${type}>: props ${oldProps === newProps ? 'same object' : 'diffed, no DOM change'} → no Update flag.`,
+                  `<${type}>: props ${oldProps === newProps ? 'same object' : 'diff kiye, koi DOM change nahi'} → koi Update flag nahi.`
+                )
           );
         } else {
           const instance = host.createInstance(type, newProps, workInProgress);
@@ -3195,7 +3419,10 @@ export function createReconciler(host, env) {
           traceComplete(
             workInProgress,
             3,
-            `\`createInstance('${type}')\`: naya DOM element **memory mein** bana (abhi page pe nahi) aur \`appendAllChildren\` ne iske child DOM nodes isme jod diye. Is tarah poora naya subtree off-screen ban jaata hai; commit mein sirf top node ek baar insert hoga.`
+            bi(
+              `\`createInstance('${type}')\`: a new DOM element was created **in memory** (not on the page yet) and \`appendAllChildren\` attached its child DOM nodes to it. This way the whole new subtree is built off-screen; in the commit only the top node is inserted, once.`,
+              `\`createInstance('${type}')\`: naya DOM element **memory mein** bana (abhi page pe nahi) aur \`appendAllChildren\` ne iske child DOM nodes isme jod diye. Is tarah poora naya subtree off-screen ban jaata hai; commit mein sirf top node ek baar insert hoga.`
+            )
           );
         }
         return null;
@@ -3206,19 +3433,19 @@ export function createReconciler(host, env) {
           const oldText = current.memoizedProps;
           if (oldText !== newText) workInProgress.flags |= Update;
           bubbleProperties(workInProgress);
-          traceComplete(workInProgress, 3, oldText !== newText ? `Text badla: "${oldText}" → "${newText}" → Update flag.` : 'Text same.');
+          traceComplete(workInProgress, 3, oldText !== newText ? bi(`Text changed: "${oldText}" → "${newText}" → Update flag.`, `Text badla: "${oldText}" → "${newText}" → Update flag.`) : 'Text same.');
         } else {
           workInProgress.stateNode = host.createTextInstance(newText, workInProgress);
           domOp('create', { fiber: workInProgress, desc: `#text "${String(newText).slice(0, 20)}"`, detached: true });
           bubbleProperties(workInProgress);
-          traceComplete(workInProgress, 3, `\`createTextInstance("${String(newText).slice(0, 24)}")\`: text node memory mein bana.`);
+          traceComplete(workInProgress, 3, bi(`\`createTextInstance("${String(newText).slice(0, 24)}")\`: text node created in memory.`, `\`createTextInstance("${String(newText).slice(0, 24)}")\`: text node memory mein bana.`));
         }
         return null;
       }
       case ContextProvider:
         popProvider(workInProgress.type._context || workInProgress.type);
         bubbleProperties(workInProgress);
-        traceComplete(workInProgress, 3, 'Provider complete → context value stack se **pop** (siblings ko purani value milegi).');
+        traceComplete(workInProgress, 3, bi('Provider complete → context value **popped** off the stack (siblings get the old value).', 'Provider complete → context value stack se **pop** (siblings ko purani value milegi).'));
         return null;
       case SuspenseComponent: {
         const nextState = workInProgress.memoizedState;
@@ -3238,7 +3465,16 @@ export function createReconciler(host, env) {
         }
         if (workInProgress.updateQueue !== null) workInProgress.flags |= Update;
         bubbleProperties(workInProgress);
-        traceComplete(workInProgress, 2, nextDidTimeout ? 'Suspense complete: **fallback** state mein (memoizedState = SUSPENDED_MARKER). Commit mein promise pe retry listener lagega.' : 'Suspense complete: content visible.');
+        traceComplete(
+          workInProgress,
+          2,
+          nextDidTimeout
+            ? bi(
+                'Suspense complete: in the **fallback** state (memoizedState = SUSPENDED_MARKER). In the commit a retry listener is attached to the promise.',
+                'Suspense complete: **fallback** state mein (memoizedState = SUSPENDED_MARKER). Commit mein promise pe retry listener lagega.'
+              )
+            : 'Suspense complete: content visible.'
+        );
         return null;
       }
       case OffscreenComponent: {
@@ -3285,10 +3521,10 @@ export function createReconciler(host, env) {
       line: wip._line,
     });
   }
-  function payloadText(p) {
+  function payloadText(p, l = 'en') {
     const out = [];
     for (let i = 0; i < p.length; i += 2) out.push(`'${p[i]}', ${short(p[i + 1])}`);
-    return out.join(', ') || '(sirf event handler badla)';
+    return out.join(', ') || (l === 'hi' ? '(sirf event handler badla)' : '(only an event handler changed)');
   }
 
   /* ============================================================= commit (ReactFiberCommitWork) */
@@ -3335,7 +3571,10 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'commit-start', {
         title: `commitRoot #${commitCount} (${lanesStr(lanes)})`,
-        text: `**Commit phase** shuru. Ye ek hi synchronous pass mein hota hai — yield nahi kar sakta, kyunki user ko aadha-adhoora UI nahi dikhna chahiye. ${remainingLanes ? `Baaki pending lanes: ${lanesStr(remainingLanes)} (baad mein render honge).` : ''}`,
+        text: bi(
+          `**Commit phase** starts. It happens in one synchronous pass — it cannot yield, because the user must never see a half-finished UI. ${remainingLanes ? `Remaining pending lanes: ${lanesStr(remainingLanes)} (they render later).` : ''}`,
+          `**Commit phase** shuru. Ye ek hi synchronous pass mein hota hai — yield nahi kar sakta, kyunki user ko aadha-adhoora UI nahi dikhna chahiye. ${remainingLanes ? `Baaki pending lanes: ${lanesStr(remainingLanes)} (baad mein render honge).` : ''}`
+        ),
         kind: 'commit',
         fiber: finishedWork,
       });
@@ -3353,7 +3592,10 @@ export function createReconciler(host, env) {
         if (want(1))
           step(1, 'schedule-passive', {
             title: 'Passive effects detected → scheduleCallback(flushPassiveEffects)',
-            text: 'Tree mein `Passive` flag (useEffect) hai, isliye React ne **pehle hi** ek Normal-priority Scheduler task bana diya jo baad mein saare useEffect chalayega. (Agar ye render SyncLane ka hai to effects commit ke end mein hi turant flush honge.)',
+            text: bi(
+              'The tree has a `Passive` flag (useEffect), so React **already** created a Normal-priority Scheduler task that will run all the useEffects later. (If this render is a SyncLane render, the effects are flushed right at the end of the commit.)',
+              'Tree mein `Passive` flag (useEffect) hai, isliye React ne **pehle hi** ek Normal-priority Scheduler task bana diya jo baad mein saare useEffect chalayega. (Agar ye render SyncLane ka hai to effects commit ke end mein hi turant flush honge.)'
+            ),
             kind: 'effect',
           });
       }
@@ -3367,14 +3609,20 @@ export function createReconciler(host, env) {
       if (want(1))
         step(1, 'commit-phase', {
           title: '① Before mutation phase',
-          text: '`commitBeforeMutationEffects`: DOM badalne se **pehle** ka snapshot (class components ka `getSnapshotBeforeUpdate`, jaise scroll position). Function components ke liye yahan kuch nahi hota.',
+          text: bi(
+            '`commitBeforeMutationEffects`: a snapshot taken **before** the DOM changes (`getSnapshotBeforeUpdate` of class components, e.g. scroll position). Nothing happens here for function components.',
+            '`commitBeforeMutationEffects`: DOM badalne se **pehle** ka snapshot (class components ka `getSnapshotBeforeUpdate`, jaise scroll position). Function components ke liye yahan kuch nahi hota.'
+          ),
           kind: 'commit',
           phase: 'before-mutation',
         });
       if (want(1))
         step(1, 'commit-phase', {
-          title: '② Mutation phase — DOM ab badlega',
-          text: '`commitMutationEffects`: tree ko depth-first walk karke **deletions** (pehle), phir children, phir khud ka **Placement** (insert/move) aur **Update** (props/text) — real DOM operations. Yahin pe purane `useLayoutEffect` ke **cleanups** bhi chalte hain.',
+          title: bi('② Mutation phase — the DOM changes now', '② Mutation phase — DOM ab badlega'),
+          text: bi(
+            '`commitMutationEffects`: walks the tree depth-first: **deletions** first, then the children, then the fiber\'s own **Placement** (insert/move) and **Update** (props/text) — real DOM operations. The **cleanups** of old `useLayoutEffect`s also run here.',
+            '`commitMutationEffects`: tree ko depth-first walk karke **deletions** (pehle), phir children, phir khud ka **Placement** (insert/move) aur **Update** (props/text) — real DOM operations. Yahin pe purane `useLayoutEffect` ke **cleanups** bhi chalte hain.'
+          ),
           kind: 'commit',
           phase: 'mutation',
         });
@@ -3384,7 +3632,10 @@ export function createReconciler(host, env) {
       if (want(1))
         step(1, 'swap', {
           title: 'root.current = finishedWork  (trees swap!)',
-          text: '**Double buffering**: mutation ke baad aur layout effects se pehle, workInProgress tree ab **current** tree ban gaya. Purana current ab `alternate` hai — agle render mein yahi WIP banke reuse hoga (naye objects allocate nahi karne padte).',
+          text: bi(
+            '**Double buffering**: after mutation and before layout effects, the workInProgress tree becomes the **current** tree. The old current is now the `alternate` — in the next render it is reused as the WIP (no need to allocate new objects).',
+            '**Double buffering**: mutation ke baad aur layout effects se pehle, workInProgress tree ab **current** tree ban gaya. Purana current ab `alternate` hai — agle render mein yahi WIP banke reuse hoga (naye objects allocate nahi karne padte).'
+          ),
           kind: 'commit',
           phase: 'swap',
           fiber: finishedWork,
@@ -3392,7 +3643,10 @@ export function createReconciler(host, env) {
       if (want(1))
         step(1, 'commit-phase', {
           title: '③ Layout phase',
-          text: '`commitLayoutEffects`: DOM update ho chuka hai lekin browser ne abhi **paint nahi kiya**. Yahan `useLayoutEffect` setup aur refs attach hote hain (child pehle, phir parent). Yahan ka setState **SyncLane** pe jaata hai → paint se pehle hi dobara render.',
+          text: bi(
+            '`commitLayoutEffects`: the DOM is updated but the browser has **not painted** yet. `useLayoutEffect` setups run and refs are attached here (child first, then parent). A setState here goes to **SyncLane** → another render before the paint.',
+            '`commitLayoutEffects`: DOM update ho chuka hai lekin browser ne abhi **paint nahi kiya**. Yahan `useLayoutEffect` setup aur refs attach hote hain (child pehle, phir parent). Yahan ka setState **SyncLane** pe jaata hai → paint se pehle hi dobara render.'
+          ),
           kind: 'commit',
           phase: 'layout',
         });
@@ -3401,7 +3655,14 @@ export function createReconciler(host, env) {
       executionContext = prevExecutionContext;
     } else {
       root.current = finishedWork;
-      if (want(1)) step(1, 'swap', { title: 'root.current = finishedWork (koi DOM effect nahi)', text: 'Is render mein koi DOM/effect kaam nahi tha — bas trees swap hue.', kind: 'commit', fiber: finishedWork, phase: 'swap' });
+      if (want(1))
+        step(1, 'swap', {
+          title: bi('root.current = finishedWork (no DOM effects)', 'root.current = finishedWork (koi DOM effect nahi)'),
+          text: bi('This render had no DOM/effect work — the trees were just swapped.', 'Is render mein koi DOM/effect kaam nahi tha — bas trees swap hue.'),
+          kind: 'commit',
+          fiber: finishedWork,
+          phase: 'swap',
+        });
     }
     if (root._rootError && (finishedWork.flags & C.Callback || finishedWork.memoizedState?.element === null)) {
       const info = root._rootError;
@@ -3424,8 +3685,11 @@ export function createReconciler(host, env) {
     if (includesSomeLane(pendingPassiveEffectsLanes, SyncLane) && rootDidHavePassiveEffects) {
       if (want(1))
         step(1, 'passive-sync', {
-          title: 'SyncLane commit → passive effects ABHI flush (paint se pehle)',
-          text: 'Ye render discrete event (SyncLane) se aaya tha. React 18+ aise case mein `useEffect` ko commit ke end mein **synchronously** chala deta hai (`flushPassiveEffects`) taaki result turant observable ho. Isliye yahan useEffect **paint se pehle** chalega.',
+          title: bi('SyncLane commit → passive effects flushed NOW (before paint)', 'SyncLane commit → passive effects ABHI flush (paint se pehle)'),
+          text: bi(
+            'This render came from a discrete event (SyncLane). In this case React 18+ runs `useEffect` **synchronously** at the end of the commit (`flushPassiveEffects`) so the result is observable right away. That is why useEffect runs **before the paint** here.',
+            'Ye render discrete event (SyncLane) se aaya tha. React 18+ aise case mein `useEffect` ko commit ke end mein **synchronously** chala deta hai (`flushPassiveEffects`) taaki result turant observable ho. Isliye yahan useEffect **paint se pehle** chalega.'
+          ),
           kind: 'effect',
         });
       flushPassiveEffects();
@@ -3499,11 +3763,21 @@ export function createReconciler(host, env) {
               host.commitUpdate(instance, updatePayload, finishedWork.type, oldProps, newProps, finishedWork);
               env.cost(0.02);
               if (updatePayload.length || want(3)) {
-                domOp('update', { fiber: finishedWork, desc: `<${finishedWork.type}> ${payloadText(updatePayload)}`, payload: updatePayload.map((x) => (typeof x === 'object' && x !== null ? { ...x } : x)) });
+                // plain string when the payload has props; bi only for the "(only an event handler changed)" case
+                const pl = updatePayload.length ? payloadText(updatePayload) : bi(payloadText(updatePayload, 'en'), payloadText(updatePayload, 'hi'));
+                domOp('update', { fiber: finishedWork, desc: bcat(`<${finishedWork.type}> `, pl), payload: updatePayload.map((x) => (typeof x === 'object' && x !== null ? { ...x } : x)) });
                 if (want(2))
                   step(2, 'mutation', {
-                    title: `DOM update: <${finishedWork.type}> ${payloadText(updatePayload)}`,
-                    text: `\`commitUpdate\` ne completeWork mein bana **updatePayload** apply kiya: ${updatePayload.length ? `sirf badle hue props (${payloadText(updatePayload)}) DOM pe set hue — baaki DOM node waise hi reuse hua.` : 'sirf event handler badla — React ne DOM node pe stored props update kiye (event delegation ke liye), koi visible DOM change nahi.'}`,
+                    title: bcat(`DOM update: <${finishedWork.type}> `, pl),
+                    text: updatePayload.length
+                      ? bi(
+                          `\`commitUpdate\` applied the **updatePayload** built in completeWork: only the changed props (${pl}) were set on the DOM — the rest of the DOM node is reused as is.`,
+                          `\`commitUpdate\` ne completeWork mein bana **updatePayload** apply kiya: sirf badle hue props (${pl}) DOM pe set hue — baaki DOM node waise hi reuse hua.`
+                        )
+                      : bi(
+                          '`commitUpdate` applied the **updatePayload** built in completeWork: only an event handler changed — React updated the props stored on the DOM node (for event delegation), no visible DOM change.',
+                          '`commitUpdate` ne completeWork mein bana **updatePayload** apply kiya: sirf event handler badla — React ne DOM node pe stored props update kiye (event delegation ke liye), koi visible DOM change nahi.'
+                        ),
                     kind: 'commit',
                     fiber: finishedWork,
                     line: finishedWork._line,
@@ -3527,7 +3801,7 @@ export function createReconciler(host, env) {
           if (want(2))
             step(2, 'mutation', {
               title: `DOM text update: "${String(oldText).slice(0, 20)}" → "${String(newText).slice(0, 20)}"`,
-              text: '`commitTextUpdate`: existing text node ka `nodeValue` badla. Naya node nahi bana.',
+              text: bi('`commitTextUpdate`: changed the `nodeValue` of the existing text node. No new node was created.', '`commitTextUpdate`: existing text node ka `nodeValue` badla. Naya node nahi bana.'),
               kind: 'commit',
               fiber: finishedWork,
               phase: 'mutation',
@@ -3571,7 +3845,16 @@ export function createReconciler(host, env) {
         wakeable.then(retry, retry);
       }
     });
-    if (want(2)) step(2, 'retry-listener', { title: 'Suspense: promise pe retry listener attach', text: 'Fallback commit ho raha hai; `attachSuspenseRetryListeners` ne har thrown promise pe `.then(retry)` lagaya. Resolve hone pe boundary RetryLane pe re-render hogi.', kind: 'commit', fiber: finishedWork });
+    if (want(2))
+      step(2, 'retry-listener', {
+        title: bi('Suspense: retry listener attached to the promise', 'Suspense: promise pe retry listener attach'),
+        text: bi(
+          'The fallback is being committed; `attachSuspenseRetryListeners` added `.then(retry)` to every thrown promise. When it resolves, the boundary re-renders on a RetryLane.',
+          'Fallback commit ho raha hai; `attachSuspenseRetryListeners` ne har thrown promise pe `.then(retry)` lagaya. Resolve hone pe boundary RetryLane pe re-render hogi.'
+        ),
+        kind: 'commit',
+        fiber: finishedWork,
+      });
   }
   function hideOrUnhideAllChildren(finishedWork, isHidden) {
     let hostSubtreeRoot = null;
@@ -3664,8 +3947,14 @@ export function createReconciler(host, env) {
       step(2, 'mutation', {
         title: `DOM ${isMove ? 'MOVE' : 'INSERT'}: ${label(finishedWork)}`,
         text: isMove
-          ? `\`commitPlacement\`: ye fiber pehle se exist karta tha lekin list mein uski position badli (Placement flag reconcile mein laga tha). Uske DOM node(s) ko \`insertBefore\` se nayi jagah **move** kiya: ${desc}. Node wahi hai — state & DOM (jaise input ki value) preserve.`
-          : `\`commitPlacement\`: \`getHostSibling\` se "kiske pehle insert karna hai" dhoondha, phir ${before ? '`insertBefore`' : '`appendChild`'}: ${desc}. Naye subtree ke andar ke saare DOM nodes completeWork mein pehle hi jud chuke the — page pe ek hi operation.`,
+          ? bi(
+              `\`commitPlacement\`: this fiber already existed but its position in the list changed (the Placement flag was set during reconcile). Its DOM node(s) were **moved** to the new place with \`insertBefore\`: ${desc}. It is the same node — state & DOM (like an input's value) are preserved.`,
+              `\`commitPlacement\`: ye fiber pehle se exist karta tha lekin list mein uski position badli (Placement flag reconcile mein laga tha). Uske DOM node(s) ko \`insertBefore\` se nayi jagah **move** kiya: ${desc}. Node wahi hai — state & DOM (jaise input ki value) preserve.`
+            )
+          : bi(
+              `\`commitPlacement\`: \`getHostSibling\` found "what to insert before", then ${before ? '`insertBefore`' : '`appendChild`'}: ${desc}. All DOM nodes inside the new subtree were already attached in completeWork — just one operation on the page.`,
+              `\`commitPlacement\`: \`getHostSibling\` se "kiske pehle insert karna hai" dhoondha, phir ${before ? '`insertBefore`' : '`appendChild`'}: ${desc}. Naye subtree ke andar ke saare DOM nodes completeWork mein pehle hi jud chuke the — page pe ek hi operation.`
+            ),
         kind: 'commit',
         fiber: finishedWork,
         line: finishedWork._line,
@@ -3709,8 +3998,11 @@ export function createReconciler(host, env) {
     }
     if (want(2))
       step(2, 'mutation', {
-        title: `DELETE: ${label(deletedFiber)} (aur uska subtree)`,
-        text: `Parent ${label(returnFiber)} ki \`deletions\` list mein tha. \`commitDeletionEffects\`: subtree ke saare **useLayoutEffect cleanups** abhi (parent pehle), refs detach, phir sirf **top-most** DOM node(s) parent se hatenge. Passive (\`useEffect\`) cleanups baad mein passive phase mein chalenge.`,
+        title: bi(`DELETE: ${label(deletedFiber)} (and its subtree)`, `DELETE: ${label(deletedFiber)} (aur uska subtree)`),
+        text: bi(
+          `It was in the \`deletions\` list of parent ${label(returnFiber)}. \`commitDeletionEffects\`: all **useLayoutEffect cleanups** of the subtree run now (parent first), refs are detached, then only the **top-most** DOM node(s) are removed from the parent. Passive (\`useEffect\`) cleanups run later, in the passive phase.`,
+          `Parent ${label(returnFiber)} ki \`deletions\` list mein tha. \`commitDeletionEffects\`: subtree ke saare **useLayoutEffect cleanups** abhi (parent pehle), refs detach, phir sirf **top-most** DOM node(s) parent se hatenge. Passive (\`useEffect\`) cleanups baad mein passive phase mein chalenge.`
+        ),
         kind: 'commit',
         fiber: deletedFiber,
         line: deletedFiber._line,
@@ -3785,7 +4077,18 @@ export function createReconciler(host, env) {
       const instance = host.getPublicInstance(finishedWork.stateNode);
       if (typeof ref === 'function') ref(instance);
       else ref.current = instance;
-      if (want(2)) step(2, 'ref', { title: `ref attach: ${label(finishedWork)}`, text: `Layout phase mein \`ref.current\` ko DOM node mila (${host.describe(finishedWork.stateNode)}). Isliye refs render ke dauraan nahi, effects mein padho.`, kind: 'commit', fiber: finishedWork, line: finishedWork._line, phase: 'layout' });
+      if (want(2))
+        step(2, 'ref', {
+          title: `ref attach: ${label(finishedWork)}`,
+          text: bi(
+            `In the layout phase \`ref.current\` received the DOM node (${host.describe(finishedWork.stateNode)}). That's why you read refs in effects, not during render.`,
+            `Layout phase mein \`ref.current\` ko DOM node mila (${host.describe(finishedWork.stateNode)}). Isliye refs render ke dauraan nahi, effects mein padho.`
+          ),
+          kind: 'commit',
+          fiber: finishedWork,
+          line: finishedWork._line,
+          phase: 'layout',
+        });
     }
   }
 
@@ -3842,11 +4145,23 @@ export function createReconciler(host, env) {
         title: `${effectLabel(kind)} — <${name}>${isDeletion ? ' (unmount)' : ''}`,
         text: isCleanup
           ? isDeletion
-            ? `Component **unmount** ho raha hai → uske effect ka **cleanup** (pichle setup ne jo function return kiya tha) chal raha hai.`
-            : `Deps badle the, isliye naya setup chalne se **pehle** purane setup ka **cleanup** chalta hai (purane render ki values/closures ke saath).`
+            ? bi(
+                `The component is **unmounting** → its effect's **cleanup** (the function the previous setup returned) runs.`,
+                `Component **unmount** ho raha hai → uske effect ka **cleanup** (pichle setup ne jo function return kiya tha) chal raha hai.`
+              )
+            : bi(
+                `The deps changed, so **before** the new setup runs, the old setup's **cleanup** runs (with the old render's values/closures).`,
+                `Deps badle the, isliye naya setup chalne se **pehle** purane setup ka **cleanup** chalta hai (purane render ki values/closures ke saath).`
+              )
           : kind === 'layout'
-            ? 'DOM update ho chuka, browser ne abhi paint **nahi** kiya. `useLayoutEffect` setup ab chalta hai — yahan DOM measure karna safe hai; yahan ka setState paint se pehle sync re-render karega.'
-            : 'Passive effect (`useEffect`) setup chal raha hai — DOM commit ho chuka hai. Return kiya hua function cleanup ke roop mein `effect.destroy` mein save hoga.',
+            ? bi(
+                'The DOM is updated, but the browser has **not** painted yet. The `useLayoutEffect` setup runs now — measuring the DOM here is safe; a setState here causes a sync re-render before the paint.',
+                'DOM update ho chuka, browser ne abhi paint **nahi** kiya. `useLayoutEffect` setup ab chalta hai — yahan DOM measure karna safe hai; yahan ka setState paint se pehle sync re-render karega.'
+              )
+            : bi(
+                'The passive effect (`useEffect`) setup is running — the DOM is already committed. The returned function is saved in `effect.destroy` as the cleanup.',
+                'Passive effect (`useEffect`) setup chal raha hai — DOM commit ho chuka hai. Return kiya hua function cleanup ke roop mein `effect.destroy` mein save hoga.'
+              ),
         kind: 'effect',
         fiber,
         line: effect._line,
@@ -3903,7 +4218,16 @@ export function createReconciler(host, env) {
   function captureCommitPhaseError(sourceFiber, error) {
     const root = findRoot(sourceFiber);
     if (want(1))
-      step(1, 'error', { title: `Commit-phase error in ${label(sourceFiber)}`, text: `\`${String(error?.message ?? error)}\`\nEffect/commit mein error → error boundary nahi hai, isliye root **unmount** hoga (SyncLane update).`, kind: 'err', fiber: sourceFiber, line: env.line() });
+      step(1, 'error', {
+        title: `Commit-phase error in ${label(sourceFiber)}`,
+        text: bi(
+          `\`${String(error?.message ?? error)}\`\nError in an effect/commit → there is no error boundary, so the root will **unmount** (SyncLane update).`,
+          `\`${String(error?.message ?? error)}\`\nEffect/commit mein error → error boundary nahi hai, isliye root **unmount** hoga (SyncLane update).`
+        ),
+        kind: 'err',
+        fiber: sourceFiber,
+        line: env.line(),
+      });
     if (!root) {
       env.onUncaughtError?.(error, { componentName: fname(sourceFiber) });
       return;
@@ -3962,7 +4286,10 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'passive-start', {
         title: 'flushPassiveEffects — useEffect time',
-        text: 'Ab saare pending **passive effects**: pehle **saare cleanups** (unmount hue components + deps-changed effects, child pehle), **phir saare setups** (child pehle, phir parent). Isse guarantee hai ki koi naya effect purane cleanup se pehle nahi chalega.',
+        text: bi(
+          'Now all pending **passive effects**: first **all cleanups** (unmounted components + effects whose deps changed, child first), **then all setups** (child first, then parent). This guarantees no new effect runs before an old cleanup.',
+          'Ab saare pending **passive effects**: pehle **saare cleanups** (unmount hue components + deps-changed effects, child pehle), **phir saare setups** (child pehle, phir parent). Isse guarantee hai ki koi naya effect purane cleanup se pehle nahi chalega.'
+        ),
         kind: 'effect',
         phase: 'passive',
       });
@@ -4110,7 +4437,11 @@ export function createReconciler(host, env) {
     if (want(1))
       step(1, 'dispatch', {
         title: `root.render(${element ? `<${fnName(element.type)} />` : 'null'}) → HostRoot update (${laneName(lane)})`,
-        text: `\`updateContainer\`: HostRoot fiber ki update queue mein \`{ element }\` wala update daala. Lane: ${laneReason(lane)}. Ab \`scheduleUpdateOnFiber\` → \`ensureRootIsScheduled\`.`,
+        text: both((l) =>
+          l === 'hi'
+            ? `\`updateContainer\`: HostRoot fiber ki update queue mein \`{ element }\` wala update daala. Lane: ${pick(laneReason(lane), l)}. Ab \`scheduleUpdateOnFiber\` → \`ensureRootIsScheduled\`.`
+            : `\`updateContainer\`: put an update with \`{ element }\` into the HostRoot fiber's update queue. Lane: ${pick(laneReason(lane), l)}. Next: \`scheduleUpdateOnFiber\` → \`ensureRootIsScheduled\`.`
+        ),
         kind: 'react',
         line: env.line(),
         fiber: current,
@@ -4146,7 +4477,16 @@ export function createReconciler(host, env) {
     executionContext |= BatchedContext;
     const prevTransition = currentTransition;
     const previousPriority = getCurrentUpdatePriority();
-    if (want(1)) step(1, 'flushSync', { title: 'flushSync(callback)', text: 'Callback ke updates **DiscreteEventPriority (SyncLane)** pe jaayenge aur function return hone se pehle hi render + commit **synchronously** ho jayega (microtask ka wait nahi).', kind: 'react', line: env.line() });
+    if (want(1))
+      step(1, 'flushSync', {
+        title: 'flushSync(callback)',
+        text: bi(
+          'Updates inside the callback go to **DiscreteEventPriority (SyncLane)**, and render + commit happen **synchronously** before the function returns (no waiting for a microtask).',
+          'Callback ke updates **DiscreteEventPriority (SyncLane)** pe jaayenge aur function return hone se pehle hi render + commit **synchronously** ho jayega (microtask ka wait nahi).'
+        ),
+        kind: 'react',
+        line: env.line(),
+      });
     try {
       currentTransition = null;
       setCurrentUpdatePriority(DiscreteEventPriority);

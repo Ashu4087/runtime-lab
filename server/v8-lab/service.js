@@ -3,6 +3,11 @@ import * as acorn from '../../public/vendor/acorn.mjs';
 import { analyzeSource, IDENT_RE, lineColOf } from '../../public/modules/browser/v8/source.js';
 import { runSnippet, filterSupported, DEFAULT_TIMEOUT_MS } from './runner.js';
 import { parseStdout, decodeOptStatus, scrubPaths } from './parsers.js';
+import { L, withLang } from '../../public/shared/i18n.js';
+
+// Language: user-facing messages use L(). The browser's language comes per request (ctx.lang), so every
+// synchronous step that can produce a message runs inside withLang(lang, …) (synchronous only — never across an await).
+const inLang = (lang, fn) => withLang(lang === 'hi' ? 'hi' : 'en', fn);
 
 export const MAX_CODE = 20_000;
 
@@ -27,24 +32,25 @@ export class HttpError extends Error {
   }
 }
 
-/** Validate { code, fn?, flags? }. Throws HttpError(400). */
+/** Validate { code, fn?, flags? }. Throws HttpError(400) with a message in the current language (see inLang). */
 export function validateBody(body, { needFn = false } = {}) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'JSON body chahiye: { code, … }');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, L('A JSON body is required: { code, … }', 'JSON body chahiye: { code, … }'));
   const { code } = body;
-  if (typeof code !== 'string') throw new HttpError(400, '`code` string hona chahiye');
-  if (!code.trim()) throw new HttpError(400, 'Code khaali hai');
-  if (code.length > MAX_CODE) throw new HttpError(400, `Code bahut bada hai (${code.length} chars) — max ${MAX_CODE} chars`);
-  if (code.includes('\u0001')) throw new HttpError(400, 'Code mein control character U+0001 allowed nahi hai');
+  if (typeof code !== 'string') throw new HttpError(400, L('`code` must be a string', '`code` string hona chahiye'));
+  if (!code.trim()) throw new HttpError(400, L('The code is empty', 'Code khaali hai'));
+  if (code.length > MAX_CODE) throw new HttpError(400, L(`The code is too large (${code.length} chars) — max ${MAX_CODE} chars`, `Code bahut bada hai (${code.length} chars) — max ${MAX_CODE} chars`));
+  if (code.includes('\u0001')) throw new HttpError(400, L('The control character U+0001 is not allowed in the code', 'Code mein control character U+0001 allowed nahi hai'));
   let fn = null;
   if (needFn) {
     fn = body.fn ?? '';
     if (typeof fn !== 'string' || (fn !== '' && !IDENT_RE.test(fn)) || fn.length > 100)
-      throw new HttpError(400, 'Function name valid JS identifier hona chahiye (e.g. `add`), ya "" (top-level/anonymous)');
+      throw new HttpError(400, L('The function name must be a valid JS identifier (e.g. `add`), or "" (top-level/anonymous)', 'Function name valid JS identifier hona chahiye (e.g. `add`), ya "" (top-level/anonymous)'));
   }
   const flagsIn = body.flags ?? [];
-  if (!Array.isArray(flagsIn) || flagsIn.length > 12) throw new HttpError(400, '`flags` array hona chahiye (max 12)');
+  if (!Array.isArray(flagsIn) || flagsIn.length > 12) throw new HttpError(400, L('`flags` must be an array (max 12)', '`flags` array hona chahiye (max 12)'));
   for (const f of flagsIn) {
-    if (typeof f !== 'string' || !ALLOWED_FLAGS.includes(f)) throw new HttpError(400, `Flag allowed nahi hai: ${String(f).slice(0, 60)} (allowed: ${ALLOWED_FLAGS.join(' ')})`);
+    if (typeof f !== 'string' || !ALLOWED_FLAGS.includes(f))
+      throw new HttpError(400, L(`Flag not allowed: ${String(f).slice(0, 60)} (allowed: ${ALLOWED_FLAGS.join(' ')})`, `Flag allowed nahi hai: ${String(f).slice(0, 60)} (allowed: ${ALLOWED_FLAGS.join(' ')})`));
   }
   return { code, fn, flags: [...new Set(flagsIn)] };
 }
@@ -130,9 +136,10 @@ function rawView(items, stdout) {
 const userLogs = (items) => items.filter((i) => i.phase === 'user' && i.type === 'log').map(({ level, text }) => ({ level, text }));
 
 /* ------------------------------------------------------------------ /api/v8/bytecode */
-export async function bytecode(body) {
-  const { code, fn, flags } = validateBody(body, { needFn: true });
-  const analysis = analyze(code);
+/** @param {object} body  @param {{lang?:'en'|'hi'}} [opts]  lang = UI language for messages (ctx.lang) */
+export async function bytecode(body, { lang = 'en' } = {}) {
+  const { code, fn, flags } = inLang(lang, () => validateBody(body, { needFn: true }));
+  const analysis = inLang(lang, () => analyze(code));
   const { items, common } = await execute({
     code,
     analysis,
@@ -188,9 +195,9 @@ function paramsOf(ast, fn) {
 }
 
 /* ------------------------------------------------------------------ /api/v8/opt-trace */
-export async function optTrace(body) {
-  const { code, flags } = validateBody(body);
-  const analysis = analyze(code);
+export async function optTrace(body, { lang = 'en' } = {}) {
+  const { code, flags } = inLang(lang, () => validateBody(body));
+  const analysis = inLang(lang, () => analyze(code));
   const { items, common } = await execute({ code, analysis, baseFlags: ['--trace-opt', '--trace-deopt'], flags, natives: false });
   const userNames = new Set(analysis.functionNames.map((f) => f.name));
   const timeline = [];
@@ -298,9 +305,9 @@ export function buildProbe(topLevel) {
   return { code: L.join('\n'), functions: fns, variables: vars };
 }
 
-export async function natives(body) {
-  const { code, flags } = validateBody(body);
-  const analysis = analyze(code);
+export async function natives(body, { lang = 'en' } = {}) {
+  const { code, flags } = inLang(lang, () => validateBody(body));
+  const analysis = inLang(lang, () => analyze(code));
   const probe = buildProbe(analysis.topLevel);
   const { items, common } = await execute({ code, analysis, baseFlags: ['--allow-natives-syntax'], flags, natives: true, appendix: probe.code });
   const cal = items.find((i) => i.type === 'data' && i.kind === 'CAL');
